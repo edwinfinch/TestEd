@@ -1,0 +1,32 @@
+{
+  "name": "tested",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local practice-testing app: question bank, spaced retrieval, short feedback after each question.",
+  "scripts": {
+    "start": "vite build --logLevel warn && node --disable-warning=ExperimentalWarning --import tsx server/main.ts",
+    "dev": "concurrently -k -n api,web \"node --disable-warning=ExperimentalWarning --watch --import tsx server/main.ts\" \"vite\"",
+    "validate": "node --disable-warning=ExperimentalWarning --import tsx scripts/validate.ts",
+    "import": "node --disable-warning=ExperimentalWarning --import tsx scripts/import.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "node --disable-warning=ExperimentalWarning --import tsx --test tests/*.test.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.21",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.6",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "concurrently": "^10.0.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.8"
+  }
+}

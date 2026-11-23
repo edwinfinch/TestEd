@@ -1,0 +1,50 @@
+import type { answer, currentItem, overview, reviewAttempt, summary } from "../../server/sessions.ts";
+
+export type Overview = { courses: ReturnType<typeof overview>; import: ImportStatus };
+export type CourseInfo = Overview["courses"][number];
+export type ExamInfo = CourseInfo["exams"][number];
+export type Current = ReturnType<typeof currentItem>;
+export type Item = Extract<Current, { done: false }>;
+export type AnswerResult = ReturnType<typeof answer>;
+export type Summary = ReturnType<typeof summary>;
+export type Review = ReturnType<typeof reviewAttempt>;
+export interface ImportStatus {
+  at: string;
+  results: {
+    courseId: string;
+    ok: boolean;
+    errors: { where: string; message: string }[];
+    warnings: number;
+    changes: Record<string, number> | null;
+  }[];
+}
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, {
+    method,
+    headers: body ? { "Content-Type": "application/json" } : undefined,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({ error: `Server error (${res.status})` }));
+  if (!res.ok) throw new Error(data.error ?? `Server error (${res.status})`);
+  return data as T;
+}
+
+export const api = {
+  overview: () => call<Overview>("GET", "/api/overview"),
+  reimport: () => call<ImportStatus>("POST", "/api/import"),
+  startSession: (courseId: string, examId: string, size: number) =>
+    call<{ sessionId: number; size: number; note: string | null }>("POST", "/api/sessions", { courseId, examId, size }),
+  current: (id: number) => call<Current>("GET", `/api/sessions/${id}/current`),
+  answer: (id: number, body: { questionId: string; response: string; confidence: "sure" | "unsure"; responseMs: number }) =>
+    call<AnswerResult>("POST", `/api/sessions/${id}/answer`, body),
+  review: (id: number, at: { before?: number; after?: number }) =>
+    call<Review>(
+      "GET",
+      `/api/sessions/${id}/review?${new URLSearchParams(Object.entries(at).filter(([, v]) => v != null).map(([k, v]) => [k, String(v)]))}`,
+    ),
+  end: (id: number) => call<{ ok: true }>("POST", `/api/sessions/${id}/end`),
+  summary: (id: number) => call<Summary>("GET", `/api/sessions/${id}/summary`),
+  flag: (body: { courseId: string; questionId: string; attemptId?: number; reason: string; note?: string }) =>
+    call<{ ok: true }>("POST", "/api/flags", body),
+};

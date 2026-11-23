@@ -1,0 +1,103 @@
+// SQLite via Node's built-in node:sqlite (no native build step).
+import fs from "node:fs";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+
+export type DB = DatabaseSync;
+
+export const ROOT = path.resolve(import.meta.dirname, "..");
+export const COURSES_DIR = process.env.TESTER_COURSES ? path.resolve(process.env.TESTER_COURSES) : path.join(ROOT, "courses");
+export const DEFAULT_DB_PATH = path.join(ROOT, "data", "tester.db");
+
+// Append-only list of migrations. Never edit one that has shipped; add a new one.
+const MIGRATIONS: string[] = [
+  `
+  CREATE TABLE courses (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, materials_path TEXT,
+    config_json TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE TABLE units (
+    course_id TEXT NOT NULL, id TEXT NOT NULL, kind TEXT NOT NULL, number REAL,
+    title TEXT NOT NULL, source TEXT, status TEXT NOT NULL,
+    PRIMARY KEY (course_id, id)
+  );
+  CREATE TABLE exams (
+    course_id TEXT NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL, date TEXT NOT NULL,
+    units_json TEXT NOT NULL, content_mix_json TEXT NOT NULL, supporting_json TEXT NOT NULL,
+    unit_weights_json TEXT NOT NULL, format_json TEXT,
+    PRIMARY KEY (course_id, id)
+  );
+  CREATE TABLE concepts (
+    course_id TEXT NOT NULL, id TEXT NOT NULL, unit_id TEXT NOT NULL, name TEXT NOT NULL,
+    summary TEXT, related_json TEXT NOT NULL, status TEXT NOT NULL, batch TEXT NOT NULL,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (course_id, id)
+  );
+  CREATE TABLE questions (
+    course_id TEXT NOT NULL, id TEXT NOT NULL, concept_id TEXT NOT NULL, format TEXT NOT NULL,
+    angle TEXT, payload_json TEXT NOT NULL, primary_unit_id TEXT NOT NULL, sources_json TEXT NOT NULL,
+    content_hash TEXT NOT NULL, batch TEXT NOT NULL,
+    status TEXT NOT NULL,            -- active | flagged | retired
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (course_id, id)
+  );
+  CREATE TABLE seedings (
+    id INTEGER PRIMARY KEY, course_id TEXT NOT NULL, unit_id TEXT NOT NULL, batch TEXT NOT NULL,
+    source_hash TEXT, coverage TEXT, seeded_at TEXT NOT NULL,
+    UNIQUE (course_id, unit_id, batch)
+  );
+  CREATE TABLE sessions (
+    id INTEGER PRIMARY KEY, course_id TEXT NOT NULL, exam_id TEXT NOT NULL, kind TEXT NOT NULL,
+    size INTEGER NOT NULL, settings_json TEXT NOT NULL,
+    queue_json TEXT NOT NULL, position INTEGER NOT NULL DEFAULT 0,
+    started_at TEXT NOT NULL, ended_at TEXT
+  );
+  CREATE TABLE attempts (
+    id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL, course_id TEXT NOT NULL,
+    question_id TEXT NOT NULL, concept_id TEXT NOT NULL, format TEXT NOT NULL,
+    is_retest INTEGER NOT NULL DEFAULT 0,
+    presented_json TEXT NOT NULL, response_json TEXT NOT NULL,
+    correct INTEGER, self_grade TEXT, confidence TEXT, rating TEXT,
+    response_ms INTEGER, answered_at TEXT NOT NULL
+  );
+  CREATE INDEX attempts_by_concept ON attempts (course_id, concept_id, answered_at);
+  CREATE INDEX attempts_by_session ON attempts (session_id);
+  CREATE TABLE flags (
+    id INTEGER PRIMARY KEY, course_id TEXT NOT NULL, question_id TEXT NOT NULL, attempt_id INTEGER,
+    reason TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL, resolved_at TEXT
+  );
+  CREATE TABLE imports (
+    course_id TEXT NOT NULL, batch TEXT NOT NULL, file TEXT NOT NULL,
+    question_count INTEGER NOT NULL, imported_at TEXT NOT NULL,
+    PRIMARY KEY (course_id, batch)
+  );
+  `,
+];
+
+export function openDb(file = DEFAULT_DB_PATH): DB {
+  if (file !== ":memory:") fs.mkdirSync(path.dirname(file), { recursive: true });
+  const db = new DatabaseSync(file);
+  db.exec("PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON;");
+  const version = (db.prepare("PRAGMA user_version").get() as { user_version: number }).user_version;
+  for (let v = version; v < MIGRATIONS.length; v++) {
+    transaction(db, () => {
+      db.exec(MIGRATIONS[v]);
+      db.exec(`PRAGMA user_version = ${v + 1}`);
+    });
+  }
+  return db;
+}
+
+export function transaction<T>(db: DB, fn: () => T): T {
+  db.exec("BEGIN");
+  try {
+    const out = fn();
+    db.exec("COMMIT");
+    return out;
+  } catch (e) {
+    db.exec("ROLLBACK");
+    throw e;
+  }
+}
+
+export const now = () => new Date().toISOString();

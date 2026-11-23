@@ -1,0 +1,31 @@
+# TestEd
+
+A local practice-testing app: a question bank that keeps growing, short feedback after each question, confidence ratings, and missed concepts that come back later in the session. See [PLAN.md](PLAN.md) for the full design.
+
+## Run it
+
+```bash
+npm install      # first time only
+npm start        # builds the UI and serves it at http://localhost:4317
+```
+
+Course files under `courses/` are loaded each time the server starts. After adding or changing question files, click **Reload question bank** on the home screen, or restart the server.
+
+## Question bank
+
+```bash
+npm run validate -- psych-257   # check a course's files (schema, references, quality warnings)
+npm run import -- psych-257     # load into data/tester.db without starting the server
+```
+
+- `courses/<id>/course.json`: units (lectures, readings, …), exams, and each exam's `contentMix` and `supporting` settings
+- `courses/<id>/questions/*.json`: question batches written by Claude
+- `data/tester.db`: your study history (not in git)
+
+## Development
+
+```bash
+npm run dev        # API on :4317 with reload, UI on :5173 with hot reload
+npm test           # core tests
+npm run typecheck
+```

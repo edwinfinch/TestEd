@@ -1,0 +1,106 @@
+// Local HTTP server: JSON API under /api, and the built web UI (web/dist) everywhere else.
+import fs from "node:fs";
+import path from "node:path";
+import { serve } from "@hono/node-server";
+import { serveStatic } from "@hono/node-server/serve-static";
+import { Hono } from "hono";
+import { openDb, ROOT } from "./db.ts";
+import { changedSources, importAll, type ImportResult } from "./importer.ts";
+import { answer, createSession, currentItem, endSession, flagQuestion, overview, reviewAttempt, summary, UserError } from "./sessions.ts";
+
+const PORT = Number(process.env.PORT ?? 4317);
+const db = openDb(process.env.TESTER_DB);
+
+let lastImport: { at: string; results: ImportResult[] } = { at: new Date().toISOString(), results: importAll(db) };
+const describeImport = () => ({
+  at: lastImport.at,
+  results: lastImport.results.map((r) => ({
+    courseId: r.courseId,
+    ok: r.ok,
+    errors: r.errors,
+    warnings: r.warnings.length,
+    changes: r.changes ?? null,
+  })),
+});
+for (const r of lastImport.results)
+  console.log(`[import] ${r.courseId}: ${r.ok ? "ok" : `${r.errors.length} error(s) — run npm run validate`}`);
+
+const app = new Hono();
+
+app.onError((err, c) => {
+  if (err instanceof UserError) return c.json({ error: err.message }, 400);
+  console.error(err);
+  return c.json({ error: "Something went wrong on the server. Check the terminal for details." }, 500);
+});
+
+const id = (s: string) => {
+  const n = Number(s);
+  if (!Number.isInteger(n)) throw new UserError("Bad session ID");
+  return n;
+};
+
+app.get("/api/overview", (c) => c.json({ courses: overview(db, (cid) => changedSources(db, cid)), import: describeImport() }));
+
+app.post("/api/import", (c) => {
+  lastImport = { at: new Date().toISOString(), results: importAll(db) };
+  return c.json(describeImport());
+});
+
+app.post("/api/sessions", async (c) => {
+  const body = await c.req.json();
+  return c.json(createSession(db, String(body.courseId), String(body.examId), Number(body.size)));
+});
+
+app.get("/api/sessions/:id/current", (c) => c.json(currentItem(db, id(c.req.param("id")))));
+
+app.post("/api/sessions/:id/answer", async (c) => {
+  const body = await c.req.json();
+  return c.json(
+    answer(db, id(c.req.param("id")), {
+      questionId: String(body.questionId),
+      response: String(body.response),
+      confidence: body.confidence,
+      responseMs: typeof body.responseMs === "number" ? body.responseMs : undefined,
+    }),
+  );
+});
+
+app.get("/api/sessions/:id/review", (c) => {
+  const num = (k: string) => {
+    const v = c.req.query(k);
+    return v != null && v !== "" ? Number(v) : undefined;
+  };
+  return c.json(reviewAttempt(db, id(c.req.param("id")), { before: num("before"), after: num("after") }));
+});
+
+app.post("/api/sessions/:id/end", (c) => {
+  endSession(db, id(c.req.param("id")));
+  return c.json({ ok: true });
+});
+
+app.get("/api/sessions/:id/summary", (c) => c.json(summary(db, id(c.req.param("id")))));
+
+app.post("/api/flags", async (c) => {
+  const body = await c.req.json();
+  flagQuestion(db, {
+    courseId: String(body.courseId),
+    questionId: String(body.questionId),
+    attemptId: typeof body.attemptId === "number" ? body.attemptId : undefined,
+    reason: String(body.reason),
+    note: typeof body.note === "string" ? body.note : undefined,
+  });
+  return c.json({ ok: true });
+});
+
+app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));
+
+const dist = path.join(ROOT, "web", "dist");
+if (fs.existsSync(dist)) {
+  const root = path.relative(process.cwd(), dist) || ".";
+  app.use("/*", serveStatic({ root }));
+  app.get("*", serveStatic({ root, path: "index.html" }));
+}
+
+serve({ fetch: app.fetch, port: PORT, hostname: "127.0.0.1" }, () => {
+  console.log(`TestEd running at http://localhost:${PORT}`);
+});
