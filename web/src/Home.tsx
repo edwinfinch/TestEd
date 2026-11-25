@@ -54,7 +54,18 @@ export function Home() {
       .overview()
       .then((d) => {
         setData(d);
-        const c = d.courses.find((x) => x.id === courseId) ?? d.courses[0];
+        // Open the course you used last; otherwise the one with the nearest upcoming exam.
+        let remembered: string | null = null;
+        try {
+          remembered = localStorage.getItem("tested.course");
+        } catch {
+          /* storage can be unavailable */
+        }
+        const soonest = (x: CourseInfo) => Math.min(...x.exams.filter((e) => e.daysLeft >= 0).map((e) => e.daysLeft), 9999);
+        const c =
+          d.courses.find((x) => x.id === courseId) ??
+          d.courses.find((x) => x.id === remembered) ??
+          d.courses.slice().sort((a, b) => soonest(a) - soonest(b))[0];
         if (c) {
           setCourseId(c.id);
           const upcoming = c.exams.filter((e) => e.daysLeft >= 0).sort((a, b) => a.daysLeft - b.daysLeft)[0] ?? c.exams[0];
@@ -132,7 +143,20 @@ export function Home() {
           <h2 className="label">Course</h2>
           <div className="chips">
             {data.courses.map((c) => (
-              <button key={c.id} className={`chip ${c.id === courseId ? "on" : ""}`} onClick={() => { setCourseId(c.id); setExamId(c.exams[0]?.id ?? null); }}>
+              <button
+                key={c.id}
+                className={`chip ${c.id === courseId ? "on" : ""}`}
+                onClick={() => {
+                  setCourseId(c.id);
+                  setExamId(c.exams.filter((e) => e.daysLeft >= 0).sort((a, b) => a.daysLeft - b.daysLeft)[0]?.id ?? c.exams[0]?.id ?? null);
+                  setChosenUnits([]);
+                  try {
+                    localStorage.setItem("tested.course", c.id);
+                  } catch {
+                    /* ignore */
+                  }
+                }}
+              >
                 {c.name}
               </button>
             ))}
