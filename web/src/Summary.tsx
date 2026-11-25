@@ -35,7 +35,7 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
     if (!s) return;
     setBusy(true);
     try {
-      const r = await api.startSession(s.courseId, s.examId, s.requestedSize ?? (s.planned || 20));
+      const r = await api.startSession(s.courseId, s.examId, s.requestedSize ?? (s.planned || 20), s.kind, s.units ?? undefined);
       if (r.note) sessionStorage.setItem(`note-${r.sessionId}`, r.note);
       go(`/session/${r.sessionId}`);
     } catch (e) {

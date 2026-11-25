@@ -2,6 +2,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { clock } from "./clock.ts";
 
 export type DB = DatabaseSync;
 
@@ -72,6 +73,18 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (course_id, batch)
   );
   `,
+  // Phase 2: one FSRS memory card per concept. card_json is the full ts-fsrs card; the other
+  // columns copy what queries need. Everything here can be rebuilt by replaying attempts.
+  `
+  CREATE TABLE review_state (
+    course_id TEXT NOT NULL, concept_id TEXT NOT NULL,
+    card_json TEXT NOT NULL, due TEXT NOT NULL, stability REAL NOT NULL, difficulty REAL NOT NULL,
+    state INTEGER NOT NULL, reps INTEGER NOT NULL, lapses INTEGER NOT NULL, last_review TEXT,
+    priority_boost INTEGER NOT NULL DEFAULT 0,  -- set by a confident miss, cleared by a confident hit
+    PRIMARY KEY (course_id, concept_id)
+  );
+  CREATE INDEX review_state_due ON review_state (course_id, due);
+  `,
 ];
 
 export function openDb(file = DEFAULT_DB_PATH): DB {
@@ -100,4 +113,4 @@ export function transaction<T>(db: DB, fn: () => T): T {
   }
 }
 
-export const now = () => new Date().toISOString();
+export const now = () => clock().toISOString();

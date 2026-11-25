@@ -6,7 +6,8 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import { openDb, ROOT } from "./db.ts";
 import { changedSources, importAll, type ImportResult } from "./importer.ts";
-import { answer, createSession, currentItem, endSession, flagQuestion, overview, reviewAttempt, summary, UserError } from "./sessions.ts";
+import { ensureReviewState } from "./scheduler.ts";
+import { answer, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
 const db = openDb(process.env.TESTER_DB);
@@ -22,6 +23,7 @@ const describeImport = () => ({
     changes: r.changes ?? null,
   })),
 });
+for (const r of ensureReviewState(db)) console.log(`[schedule] ${r.courseId}: built review state from ${r.reviews} past answers`);
 for (const r of lastImport.results)
   console.log(`[import] ${r.courseId}: ${r.ok ? "ok" : `${r.errors.length} error(s) — run npm run validate`}`);
 
@@ -41,6 +43,8 @@ const id = (s: string) => {
 
 app.get("/api/overview", (c) => c.json({ courses: overview(db, (cid) => changedSources(db, cid)), import: describeImport() }));
 
+app.get("/api/progress/:course/:exam", (c) => c.json(progressFor(db, c.req.param("course"), c.req.param("exam"))));
+
 app.post("/api/import", (c) => {
   lastImport = { at: new Date().toISOString(), results: importAll(db) };
   return c.json(describeImport());
@@ -48,7 +52,15 @@ app.post("/api/import", (c) => {
 
 app.post("/api/sessions", async (c) => {
   const body = await c.req.json();
-  return c.json(createSession(db, String(body.courseId), String(body.examId), Number(body.size)));
+  return c.json(
+    createSession(db, {
+      courseId: String(body.courseId),
+      examId: String(body.examId),
+      size: Number(body.size),
+      kind: body.kind,
+      units: Array.isArray(body.units) ? body.units.map(String) : undefined,
+    }),
+  );
 });
 
 app.get("/api/sessions/:id/current", (c) => c.json(currentItem(db, id(c.req.param("id")))));

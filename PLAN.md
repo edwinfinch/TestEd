@@ -1,6 +1,6 @@
 # TestEd: Practice-Testing App Plan
 
-Status: **Phase 1 built** (2026-11-23). See §9 for what's next.
+Status: **Phases 1 and 2 built** (2026-11-23). See §9 for what's next.
 
 A local web app for practice testing, built on four evidence-based learning principles. It replaces the one-off PDF exams made by the `psych-practice-exam` skill with a question bank that keeps growing, scheduled review, and short feedback after each question.
 
@@ -320,6 +320,19 @@ Sessions are scoped to an **exam**, chosen at the start, so the right mix and un
 - **Memorisation guard.** When every active version of a concept has been seen at least 3 times, the concept is marked **"needs new versions"**. It appears in the report for Claude to top up.
 - **Exam-date mode.** For each upcoming exam, the scheduler estimates how likely you are to recall each concept on exam day (FSRS gives this as "retrievability"). Any concept below the target (default 0.90) gets an extra review placed before the exam date, and intervals are capped so nothing becomes due after the exam with no review in between. In the last few days before an exam, daily sessions focus on the concepts at most risk.
 
+### 5.3 As built (Phase 2)
+
+- **Library:** `ts-fsrs` 6 with 90% target recall, fuzz on, maximum interval 365 days, and **no minute-level learning steps**. A miss is re-asked later in the same session as a "second look", and FSRS schedules in whole days from there (a miss is due the next day).
+- **What counts as a review:** only the **first** answer to a concept in a session moves its schedule. Second looks and repeat versions in the same session are practice. Review state is fully derived from the attempt history, and is rebuilt from it on startup if missing (`rebuildReviewState`).
+- **Recall probability** is computed directly from the FSRS-6 forgetting curve (`server/scheduler.ts`), since ts-fsrs 6 deprecated its helper.
+- **Due** means due on or before today (whole days), so a morning session picks up everything due that day.
+- **Exam-date cap:** if the next review would land on or after the day before the exam, it's moved to a random day in the final 4-day window (`capForExam`). Reviews made inside the window are scheduled normally.
+- **Daily review order:** due reviews (confident misses first, then lowest recall) → today's new-concept allowance → concepts at risk by exam day (within 7 days of the exam) → more new concepts if there's room → extra practice on the weakest seen concepts. The new allowance is the larger of `newConceptsPerDay` (8) and the pace needed to have seen everything 4 days before the exam. Every stage is split across content kinds by the exam's mix, including the extra versions used when there are fewer concepts than slots.
+- **Focused study:** chosen lectures (none = all): due → weakest → new. **New material:** unseen concepts only.
+- **Session note:** each session opens with what it contains, e.g. "This session: 6 due for review · 10 new · 4 extra practice."
+- **Progress page** (`#/progress/<course>/<exam>`): predicted exam-day recall (unseen concepts count as 0), due today and this week, unseen count, recall now and on exam day per lecture against the 90% line, weakest concepts ranked by exam-day recall, and concepts that need new versions (every version shown 3+ times). The home screen shows due today, unseen and exam-day recall on each exam card.
+- **Simulating time:** `TESTED_NOW=2026-12-01T09:00 npm start` runs the app as if it were that moment. The tests use `setClock`.
+
 ---
 
 ## 6. Sessions
@@ -436,7 +449,7 @@ Each phase ends with something you can use.
 - **Pilot:** PSYCH 257 Test 3, using **Lecture 15 (Substance-Related and Addictive Disorders)** as the tested unit and **Reading 1** on the same topic as supporting material. This tests the lectures-only setup with a reading that overlaps closely.
 - **Done when:** the pilot batch can be imported and studied at a size you choose, the feedback cites Reading 1 where it adds depth, and attempts show up in SQLite.
 
-**Phase 2: Spaced retrieval**
+**Phase 2: Spaced retrieval** ✅ built 2026-11-23
 - FSRS scheduling per concept and the rating map
 - Version rotation and the memorisation guard
 - Interleaved daily review, focused study and new-material sessions

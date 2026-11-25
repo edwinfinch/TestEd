@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { mcq } from "../formats/mcq.ts";
+import { setClock } from "../server/clock.ts";
 import { openDb } from "../server/db.ts";
 import { importCourse } from "../server/importer.ts";
 import { answer, apportion, createSession, currentItem, flagQuestion, overview, reviewAttempt, summary } from "../server/sessions.ts";
@@ -121,7 +122,7 @@ test("import, session mix, retest, summary, re-import, flags", () => {
   assert.equal(first.changes?.seedingsRecorded, 1);
 
   // 75/25 mix of 8 → 6 lecture, 2 reading; no repeated question.
-  const s = createSession(db, "demo", "mid", 8);
+  const s = createSession(db, { courseId: "demo", examId: "mid", size: 8 });
   assert.equal(s.size, 8);
   const q = JSON.parse((db.prepare("SELECT queue_json FROM sessions WHERE id = ?").get(s.sessionId) as any).queue_json);
   assert.equal(q.filter((i: any) => i.unitId === "L1").length, 6);
@@ -150,8 +151,13 @@ test("import, session mix, retest, summary, re-import, flags", () => {
   assert.equal(sum.missed[0].confidentMiss, true);
   assert.equal(sum.focus.length, 1);
 
-  // Next session puts the confident miss first.
-  const s2 = createSession(db, "demo", "mid", 4);
+  // The confident miss is rated Again, boosted, and due tomorrow; tomorrow's session puts it first.
+  const st = db.prepare("SELECT due, priority_boost FROM review_state WHERE concept_id = ?").get(q[0].conceptId) as any;
+  assert.equal(st.priority_boost, 1);
+  assert.equal((db.prepare("SELECT rating FROM attempts WHERE id = ?").get(res.attemptId) as any).rating, "again");
+  setClock(new Date(Date.now() + 86_400_000));
+  const s2 = createSession(db, { courseId: "demo", examId: "mid", size: 4 });
+  setClock(null);
   const q3 = JSON.parse((db.prepare("SELECT queue_json FROM sessions WHERE id = ?").get(s2.sessionId) as any).queue_json);
   assert.equal(q3[0].conceptId, q[0].conceptId);
 
@@ -171,7 +177,7 @@ test("import, session mix, retest, summary, re-import, flags", () => {
 test("size larger than the bank gives a shorter session with a note", () => {
   const db = openDb(":memory:");
   importCourse(db, makeCourse());
-  const s = createSession(db, "demo", "mid", 40);
+  const s = createSession(db, { courseId: "demo", examId: "mid", size: 40 });
   assert.equal(s.size, 14);
   assert.match(s.note ?? "", /Only 14 questions/);
 });
@@ -180,7 +186,7 @@ test("looking back returns earlier answers exactly as given, and the home screen
   const db = openDb(":memory:");
   importCourse(db, makeCourse());
   assert.equal(overview(db, () => [])[0].exams[0].lastSession, null);
-  const s = createSession(db, "demo", "mid", 3);
+  const s = createSession(db, { courseId: "demo", examId: "mid", size: 3 });
   assert.equal(reviewAttempt(db, s.sessionId, {}).found, false);
 
   const ids: number[] = [];

@@ -1,14 +1,23 @@
 // Session building, serving, answering and summaries.
-// Phase 1 scheduling is deliberately simple (see pickPriority); Phase 2 swaps in FSRS per concept.
+// Which concepts a session asks about comes from FSRS (server/scheduler.ts): one memory card per
+// concept, scheduled in days, with exam-date mode pulling reviews in before each exam.
 import { getFormat } from "../formats/index.ts";
 import type { Feedback, Presented } from "../formats/types.ts";
 import type { Course, Exam, Source, Unit } from "../shared/schema.ts";
 import { isTestedIn } from "../shared/validate.ts";
+import { addDays, clock, examDay, startOfDay } from "./clock.ts";
 import { now, transaction, type DB } from "./db.ts";
+import { applyReview, loadReviewStates, recallAt, TARGET_RECALL } from "./scheduler.ts";
 
 export const SESSION_FORMATS = ["mcq"]; // formats a practice session can show (Phase 3 adds "recall")
 const MAX_RETESTS_PER_CONCEPT = 2;
 const RETEST_GAP: [number, number] = [3, 6];
+const AT_RISK_DAYS = 7; // within this many days of an exam, daily review tops up with concepts at risk by exam day
+const FINAL_WINDOW_DAYS = 4; // aim to have seen every concept before this many days out
+const MEMORISED_AFTER = 3; // every version of a concept seen this often → it needs new versions
+
+export type SessionKind = "daily" | "focused" | "new";
+export const SESSION_KINDS: SessionKind[] = ["daily", "focused", "new"];
 
 export interface QueueItem {
   questionId: string;
@@ -23,7 +32,7 @@ export class UserError extends Error {}
 
 // ---------- helpers ----------
 
-function loadCourse(db: DB, courseId: string): Course {
+export function loadCourse(db: DB, courseId: string): Course {
   const row = db.prepare("SELECT config_json FROM courses WHERE id = ?").get(courseId) as { config_json: string } | undefined;
   if (!row) throw new UserError(`Unknown course "${courseId}"`);
   return JSON.parse(row.config_json);
@@ -36,6 +45,7 @@ function loadExam(course: Course, examId: string): Exam {
 }
 
 const isAvailable = (u: Unit) => (u.status ?? "complete") !== "planned";
+const testedUnits = (course: Course, exam: Exam) => course.units.filter((u) => isAvailable(u) && isTestedIn(exam, u));
 
 export function unitLabel(u: { kind: string; number?: number | null; title: string }): string {
   const kind = u.kind.charAt(0).toUpperCase() + u.kind.slice(1);
@@ -44,6 +54,10 @@ export function unitLabel(u: { kind: string; number?: number | null; title: stri
 
 function randInt(lo: number, hi: number) {
   return lo + Math.floor(Math.random() * (hi - lo + 1));
+}
+
+export function daysUntil(exam: Exam, at: Date): number {
+  return Math.round((examDay(exam.date).getTime() - startOfDay(at).getTime()) / 86_400_000);
 }
 
 /** Split `size` across keys by share, largest-remainder rounding. */
@@ -61,38 +75,92 @@ export function apportion(shares: Record<string, number>, size: number): Record<
   return out;
 }
 
-interface Candidate {
+// ---------- candidates ----------
+
+export interface Candidate {
   conceptId: string;
+  name: string;
   unitId: string;
   kind: string;
-  tier: number; // lower = sooner
-  lastAt: string | null;
-  tiebreak: number;
+  seen: boolean;
+  firstSeenAt: string | null;
+  due: boolean; // due today or earlier
+  dueAt: Date | null;
+  boost: boolean; // last review was a confident miss
+  recallNow: number;
+  recallAtExam: number;
   questions: { id: string; angle: string | null; shown: number }[];
   lastQuestion: string | null;
   lastAngle: string | null;
+  tiebreak: number;
 }
 
-/**
- * Phase 1 priority:
- *   0 last answer wrong and marked sure (confident error → hypercorrection)
- *   1 last answer wrong
- *   2 last answer right but unsure
- *   3 never seen
- *   4 everything else, least recently seen first
- */
-function pickPriority(last: { correct: number | null; confidence: string | null } | undefined): number {
-  if (!last) return 3;
-  if (last.correct === 0) return last.confidence === "sure" ? 0 : 1;
-  if (last.confidence === "unsure") return 2;
-  return 4;
+export function loadCandidates(db: DB, course: Course, exam: Exam, at: Date, onlyUnits?: string[]): Candidate[] {
+  let tested = testedUnits(course, exam);
+  if (onlyUnits?.length) tested = tested.filter((u) => onlyUnits.includes(u.id));
+  if (!tested.length) return [];
+  const unitById = new Map(tested.map((u) => [u.id, u]));
+  const marks = tested.map(() => "?").join(",");
+  const fmtMarks = SESSION_FORMATS.map(() => "?").join(",");
+
+  const concepts = db
+    .prepare(`SELECT id, name, unit_id FROM concepts WHERE course_id = ? AND status = 'active' AND unit_id IN (${marks})`)
+    .all(course.id, ...tested.map((u) => u.id)) as { id: string; name: string; unit_id: string }[];
+  const questions = db
+    .prepare(
+      `SELECT q.id, q.concept_id, q.angle,
+         (SELECT COUNT(*) FROM attempts a WHERE a.course_id = q.course_id AND a.question_id = q.id) AS shown
+       FROM questions q WHERE q.course_id = ? AND q.status = 'active' AND q.format IN (${fmtMarks})`,
+    )
+    .all(course.id, ...SESSION_FORMATS) as { id: string; concept_id: string; angle: string | null; shown: number }[];
+  const last = db
+    .prepare(
+      `SELECT a.concept_id, a.question_id, q.angle, f.first_at
+       FROM attempts a
+       JOIN (SELECT concept_id, MAX(id) AS mid, MIN(answered_at) AS first_at FROM attempts WHERE course_id = ? GROUP BY concept_id) f ON a.id = f.mid
+       LEFT JOIN questions q ON q.course_id = a.course_id AND q.id = a.question_id`,
+    )
+    .all(course.id) as { concept_id: string; question_id: string; angle: string | null; first_at: string }[];
+  const lastBy = new Map(last.map((r) => [r.concept_id, r]));
+  const qsBy = new Map<string, Candidate["questions"]>();
+  for (const q of questions) {
+    if (!qsBy.has(q.concept_id)) qsBy.set(q.concept_id, []);
+    qsBy.get(q.concept_id)!.push({ id: q.id, angle: q.angle, shown: Number(q.shown) });
+  }
+  const states = loadReviewStates(db, course.id);
+  const tomorrow = addDays(startOfDay(at), 1);
+  const examAt = examDay(exam.date);
+
+  return concepts
+    .filter((c) => qsBy.has(c.id))
+    .map((c) => {
+      const l = lastBy.get(c.id);
+      const st = states.get(c.id);
+      const card = st?.card ?? null;
+      return {
+        conceptId: c.id,
+        name: c.name,
+        unitId: c.unit_id,
+        kind: unitById.get(c.unit_id)!.kind,
+        seen: !!card || !!l,
+        firstSeenAt: l?.first_at ?? null,
+        due: !!card && card.due < tomorrow,
+        dueAt: card ? card.due : null,
+        boost: !!st?.boost,
+        recallNow: recallAt(card, at),
+        recallAtExam: recallAt(card, examAt),
+        questions: qsBy.get(c.id)!,
+        lastQuestion: l?.question_id ?? null,
+        lastAngle: l?.angle ?? null,
+        tiebreak: Math.random(),
+      };
+    });
 }
 
-function compareCandidates(a: Candidate, b: Candidate) {
-  if (a.tier !== b.tier) return a.tier - b.tier;
-  if (a.tier === 4 && a.lastAt !== b.lastAt) return (a.lastAt ?? "") < (b.lastAt ?? "") ? -1 : 1;
-  return a.tiebreak - b.tiebreak;
-}
+// Orderings: confident misses first, then whatever is most likely forgotten.
+const byNeed = (a: Candidate, b: Candidate) => Number(b.boost) - Number(a.boost) || a.recallNow - b.recallNow || a.tiebreak - b.tiebreak;
+const byExamRisk = (a: Candidate, b: Candidate) => a.recallAtExam - b.recallAtExam || a.tiebreak - b.tiebreak;
+const byRandom = (a: Candidate, b: Candidate) => a.tiebreak - b.tiebreak;
 
 function chooseVersion(c: Candidate, used: Set<string>): string | null {
   const options = c.questions.filter((q) => !used.has(q.id));
@@ -122,124 +190,160 @@ function interleave(items: QueueItem[]): QueueItem[] {
   return out;
 }
 
-// ---------- candidates ----------
-
-function loadCandidates(db: DB, course: Course, exam: Exam): Candidate[] {
-  const tested = course.units.filter((u) => isAvailable(u) && isTestedIn(exam, u));
-  if (!tested.length) return [];
-  const unitById = new Map(tested.map((u) => [u.id, u]));
-  const marks = tested.map(() => "?").join(",");
-  const fmtMarks = SESSION_FORMATS.map(() => "?").join(",");
-
-  const concepts = db
-    .prepare(`SELECT id, unit_id FROM concepts WHERE course_id = ? AND status = 'active' AND unit_id IN (${marks})`)
-    .all(course.id, ...tested.map((u) => u.id)) as { id: string; unit_id: string }[];
-  const questions = db
-    .prepare(
-      `SELECT q.id, q.concept_id, q.angle,
-         (SELECT COUNT(*) FROM attempts a WHERE a.course_id = q.course_id AND a.question_id = q.id) AS shown
-       FROM questions q WHERE q.course_id = ? AND q.status = 'active' AND q.format IN (${fmtMarks})`,
-    )
-    .all(course.id, ...SESSION_FORMATS) as { id: string; concept_id: string; angle: string | null; shown: number }[];
-  const last = db
-    .prepare(
-      `SELECT a.concept_id, a.question_id, a.correct, a.confidence, a.answered_at, q.angle
-       FROM attempts a
-       JOIN (SELECT concept_id, MAX(id) AS mid FROM attempts WHERE course_id = ? GROUP BY concept_id) m ON a.id = m.mid
-       LEFT JOIN questions q ON q.course_id = a.course_id AND q.id = a.question_id`,
-    )
-    .all(course.id) as { concept_id: string; question_id: string; correct: number | null; confidence: string | null; answered_at: string; angle: string | null }[];
-  const lastBy = new Map(last.map((r) => [r.concept_id, r]));
-  const qsBy = new Map<string, Candidate["questions"]>();
-  for (const q of questions) {
-    if (!qsBy.has(q.concept_id)) qsBy.set(q.concept_id, []);
-    qsBy.get(q.concept_id)!.push({ id: q.id, angle: q.angle, shown: Number(q.shown) });
-  }
-
-  return concepts
-    .filter((c) => qsBy.has(c.id))
-    .map((c) => {
-      const l = lastBy.get(c.id);
-      return {
-        conceptId: c.id,
-        unitId: c.unit_id,
-        kind: unitById.get(c.unit_id)!.kind,
-        tier: pickPriority(l),
-        lastAt: l?.answered_at ?? null,
-        tiebreak: Math.random(),
-        questions: qsBy.get(c.id)!,
-        lastQuestion: l?.question_id ?? null,
-        lastAngle: l?.angle ?? null,
-      };
-    });
-}
-
-// ---------- create ----------
-
-export function createSession(db: DB, courseId: string, examId: string, size: number) {
-  if (!Number.isInteger(size) || size < 1 || size > 200) throw new UserError("Session size must be between 1 and 200.");
-  const course = loadCourse(db, courseId);
-  const exam = loadExam(course, examId);
-  const candidates = loadCandidates(db, course, exam).sort(compareCandidates);
-  if (!candidates.length) throw new UserError("There are no questions for this exam's tested content yet. Seed a unit first.");
-
-  // Split the session across tested content kinds by the exam's mix, using only kinds that have content.
+/** Take up to `slots` candidates from an ordered pool, split across content kinds by the exam's mix. */
+function fillByMix(pool: Candidate[], slots: number, shares: Record<string, number>, take: (c: Candidate) => boolean): number {
   const byKind = new Map<string, Candidate[]>();
-  for (const c of candidates) {
+  for (const c of pool) {
     if (!byKind.has(c.kind)) byKind.set(c.kind, []);
     byKind.get(c.kind)!.push(c);
   }
-  const shares = Object.fromEntries([...byKind.keys()].map((k) => [k, exam.contentMix[k] ?? 0]));
-  const quota = apportion(shares, size);
-
-  const items: QueueItem[] = [];
-  const used = new Set<string>();
-  const take = (c: Candidate) => {
-    const qid = chooseVersion(c, used);
-    if (!qid) return false;
-    used.add(qid);
-    items.push({ questionId: qid, conceptId: c.conceptId, unitId: c.unitId, retest: false });
-    return true;
-  };
-
-  // Round-robin through each kind's priority list; later rounds add other versions of the same
-  // concepts only when there are fewer concepts than the session size.
-  const pending = { ...quota };
-  for (let round = 0; round < 6; round++) {
+  const cursor = new Map([...byKind.keys()].map((k) => [k, 0]));
+  let left = slots;
+  let taken = 0;
+  while (left > 0) {
+    const open = [...byKind.keys()].filter((k) => cursor.get(k)! < byKind.get(k)!.length);
+    if (!open.length) break;
+    const quota = apportion(Object.fromEntries(open.map((k) => [k, shares[k] || 1e-6])), left);
     let progress = false;
-    for (const [kind, list] of byKind) {
-      for (const c of list) {
-        if (pending[kind] <= 0) break;
-        if (items.filter((i) => i.conceptId === c.conceptId).length !== round) continue;
+    for (const k of open) {
+      const list = byKind.get(k)!;
+      let q = Math.max(quota[k], open.length === 1 ? left : 0);
+      while (q > 0 && cursor.get(k)! < list.length && left > 0) {
+        const c = list[cursor.get(k)!];
+        cursor.set(k, cursor.get(k)! + 1);
         if (take(c)) {
-          pending[kind]--;
+          q--;
+          left--;
+          taken++;
           progress = true;
         }
       }
     }
-    // Hand any unfilled quota to kinds that still have material.
-    const unfilled = Object.values(pending).reduce((a, b) => a + Math.max(0, b), 0);
-    if (unfilled > 0) {
-      for (const k of Object.keys(pending)) if (pending[k] > 0) pending[k] = 0;
-      const open = [...byKind.keys()].filter((k) => byKind.get(k)!.some((c) => c.questions.some((q) => !used.has(q.id))));
-      if (open.length) Object.assign(pending, apportion(Object.fromEntries(open.map((k) => [k, shares[k] || 1])), unfilled));
+    if (!progress && open.every((k) => quota[k] === 0)) {
+      // Rounding gave every open kind 0 — give the slot to the kind with the largest share.
+      const k = open.sort((a, b) => (shares[b] || 0) - (shares[a] || 0))[0];
+      const list = byKind.get(k)!;
+      const c = list[cursor.get(k)!];
+      cursor.set(k, cursor.get(k)! + 1);
+      if (take(c)) {
+        left--;
+        taken++;
+      }
+      continue;
     }
-    if (items.length >= size || !progress) break;
+    if (!progress) break;
+  }
+  return taken;
+}
+
+// ---------- create ----------
+
+export interface CreateOptions {
+  courseId: string;
+  examId: string;
+  size: number;
+  kind?: SessionKind;
+  units?: string[]; // focused / new material: which units
+}
+
+export function createSession(db: DB, opts: CreateOptions) {
+  const { size } = opts;
+  const kind: SessionKind = opts.kind ?? "daily";
+  if (!SESSION_KINDS.includes(kind)) throw new UserError(`Unknown session type "${kind}".`);
+  if (!Number.isInteger(size) || size < 1 || size > 200) throw new UserError("Session size must be between 1 and 200.");
+  const course = loadCourse(db, opts.courseId);
+  const exam = loadExam(course, opts.examId);
+  const at = clock();
+  const units = kind === "daily" ? undefined : opts.units;
+  const cands = loadCandidates(db, course, exam, at, units);
+  if (!cands.length)
+    throw new UserError(units?.length ? "Those units have no questions yet." : "There are no questions for this exam's tested content yet. Seed a unit first.");
+
+  const shares = Object.fromEntries([...new Set(cands.map((c) => c.kind))].map((k) => [k, exam.contentMix[k] ?? 0]));
+  const items: QueueItem[] = [];
+  const used = new Set<string>();
+  const picked = new Map<string, Candidate>();
+  const take = (c: Candidate) => {
+    if (picked.has(c.conceptId)) return false;
+    const qid = chooseVersion(c, used);
+    if (!qid) return false;
+    used.add(qid);
+    picked.set(c.conceptId, c);
+    items.push({ questionId: qid, conceptId: c.conceptId, unitId: c.unitId, retest: false });
+    return true;
+  };
+  const counts = { due: 0, new: 0, atRisk: 0, weak: 0, extra: 0, repeat: 0 };
+  const stage = (label: keyof typeof counts, pool: Candidate[], cap = Infinity) => {
+    const slots = Math.min(cap, size - items.length);
+    if (slots > 0) counts[label] += fillByMix(pool.filter((c) => !picked.has(c.conceptId)), slots, shares, take);
+  };
+
+  const due = cands.filter((c) => c.due).sort(byNeed);
+  const unseen = cands.filter((c) => !c.seen).sort(byRandom);
+  const seenNotDue = cands.filter((c) => c.seen && !c.due);
+  const daysLeft = daysUntil(exam, at);
+
+  if (kind === "daily") {
+    // New concepts: at least the daily allowance, more if that's what it takes to see everything
+    // before the final pre-exam window. Already introduced today counts against it.
+    const today = startOfDay(at);
+    const introducedToday = cands.filter((c) => c.firstSeenAt && new Date(c.firstSeenAt) >= today).length;
+    const perDay = course.defaults?.newConceptsPerDay ?? 8;
+    const pace = daysLeft > FINAL_WINDOW_DAYS ? Math.ceil(unseen.length / (daysLeft - FINAL_WINDOW_DAYS)) : unseen.length;
+    const newCap = Math.max(0, Math.max(perDay, pace) - introducedToday);
+
+    // Order: due reviews → today's new allowance → concepts at risk by exam day → more new concepts
+    // (you asked for this many; unseen material beats reviewing early) → extra practice, weakest first.
+    stage("due", due);
+    stage("new", unseen, newCap);
+    if (daysLeft >= 0 && daysLeft <= AT_RISK_DAYS) stage("atRisk", seenNotDue.filter((c) => c.recallAtExam < TARGET_RECALL).sort(byExamRisk));
+    stage("new", unseen);
+    stage("extra", seenNotDue.slice().sort(byNeed));
+  } else if (kind === "focused") {
+    stage("due", due);
+    stage("weak", seenNotDue.slice().sort(byNeed));
+    stage("new", unseen);
+  } else {
+    stage("new", unseen);
+    if (!items.length) throw new UserError("You've already seen every concept in these units. Try focused study instead.");
+  }
+
+  // Fewer concepts than the session size: add other versions of the chosen concepts, still by the mix.
+  if (kind !== "new") {
+    const order = [...picked.values()];
+    const another = (c: Candidate) => {
+      const qid = chooseVersion(c, used);
+      if (!qid) return false;
+      used.add(qid);
+      items.push({ questionId: qid, conceptId: c.conceptId, unitId: c.unitId, retest: false });
+      return true;
+    };
+    for (let round = 0; round < 5 && items.length < size; round++) {
+      const n = fillByMix(order, size - items.length, shares, another);
+      counts.repeat += n;
+      if (!n) break;
+    }
   }
 
   const queue = interleave(items.slice(0, size));
+  const parts = [
+    counts.due && `${counts.due} due for review`,
+    counts.new && `${counts.new} new`,
+    counts.atRisk && `${counts.atRisk} at risk before the exam`,
+    counts.weak && `${counts.weak} weakest`,
+    counts.extra && `${counts.extra} extra practice`,
+    counts.repeat && `${counts.repeat} other versions`,
+  ].filter(Boolean);
   const note =
-    queue.length < size
-      ? `Only ${queue.length} questions are available for this exam right now, so the session is shorter than ${size}.`
-      : null;
-  const t = now();
+    `This session: ${parts.join(" · ")}.` +
+    (queue.length < size ? ` Only ${queue.length} questions are available, so it's shorter than ${size}.` : "");
   const res = db
     .prepare(
       `INSERT INTO sessions (course_id, exam_id, kind, size, settings_json, queue_json, position, started_at)
-       VALUES (?, ?, 'practice', ?, ?, ?, 0, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
     )
-    .run(course.id, exam.id, size, JSON.stringify({ requestedSize: size }), JSON.stringify(queue), t);
-  return { sessionId: Number(res.lastInsertRowid), size: queue.length, note };
+    .run(course.id, exam.id, kind, size, JSON.stringify({ requestedSize: size, kind, units: units ?? null, counts }), JSON.stringify(queue), now());
+  return { sessionId: Number(res.lastInsertRowid), size: queue.length, note, counts };
 }
 
 // ---------- serve & answer ----------
@@ -308,6 +412,7 @@ export function answer(db: DB, sessionId: number, input: AnswerInput) {
     const { q, format } = loadQuestion(db, row.course_id, item.questionId);
     if (!item.presented.options.some((o) => o.id === input.response)) throw new UserError("Unknown option.");
     const fb: Feedback = format.feedback(q, item.presented, input.response);
+    const answeredAt = clock();
 
     const res = db
       .prepare(
@@ -317,7 +422,20 @@ export function answer(db: DB, sessionId: number, input: AnswerInput) {
       )
       .run(sessionId, row.course_id, item.questionId, item.conceptId, q.format, item.retest ? 1 : 0,
         JSON.stringify(item.presented), JSON.stringify(input.response), fb.correct ? 1 : 0, input.confidence,
-        input.responseMs != null ? Math.round(input.responseMs) : null, now());
+        input.responseMs != null ? Math.round(input.responseMs) : null, answeredAt.toISOString());
+
+    // The first answer to a concept in a session is its review for spaced repetition; second looks
+    // and repeat versions in the same session are practice and don't move the schedule.
+    const attemptId = Number(res.lastInsertRowid);
+    if (!item.retest) {
+      const already = db
+        .prepare("SELECT 1 FROM attempts WHERE session_id = ? AND concept_id = ? AND rating IS NOT NULL")
+        .get(sessionId, item.conceptId);
+      if (!already) {
+        const { grade } = applyReview(db, loadCourse(db, row.course_id), item.conceptId, item.unitId, fb.correct, input.confidence, answeredAt);
+        db.prepare("UPDATE attempts SET rating = ? WHERE id = ?").run(grade, attemptId);
+      }
+    }
 
     // A miss brings the concept back a few questions later, in a different version if there is one.
     let retestQueued = false;
@@ -334,7 +452,7 @@ export function answer(db: DB, sessionId: number, input: AnswerInput) {
     db.prepare("UPDATE sessions SET queue_json = ?, position = ? WHERE id = ?").run(JSON.stringify(queue), row.position + 1, sessionId);
 
     return {
-      attemptId: Number(res.lastInsertRowid),
+      attemptId,
       confidence: input.confidence,
       retestQueued,
       concept: conceptInfo(db, row.course_id, item.conceptId),
@@ -464,7 +582,10 @@ export function summary(db: DB, sessionId: number) {
     finished: row.position >= queue.length,
     answered: attempts.length,
     planned: queue.filter((i) => !i.retest).length,
-    requestedSize: (JSON.parse((db.prepare("SELECT settings_json FROM sessions WHERE id = ?").get(sessionId) as any).settings_json).requestedSize as number) ?? null,
+    ...(() => {
+      const st = JSON.parse((db.prepare("SELECT settings_json FROM sessions WHERE id = ?").get(sessionId) as any).settings_json);
+      return { requestedSize: (st.requestedSize as number) ?? null, kind: (st.kind as SessionKind) ?? "daily", units: (st.units as string[] | null) ?? null };
+    })(),
     firstTry: { correct: first.filter((a) => a.correct).length, total: first.length, pct: pct(first) },
     retests: { correct: retests.filter((a) => a.correct).length, total: retests.length },
     previousPct: prev && prev.n ? prev.right / prev.n : null,
@@ -496,7 +617,7 @@ export function flagQuestion(db: DB, input: { courseId: string; questionId: stri
 
 export function overview(db: DB, changed: (courseId: string) => string[]) {
   const courses = db.prepare("SELECT id, config_json FROM courses ORDER BY id").all() as { id: string; config_json: string }[];
-  const today = new Date(new Date().toDateString()).getTime();
+  const at = clock();
   return courses.map(({ id, config_json }) => {
     const course: Course = JSON.parse(config_json);
     const conceptCounts = new Map(
@@ -515,7 +636,6 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
       exams: course.exams.map((exam) => {
         const units = course.units.filter((u) => exam.units.includes(u.id));
         const tested = units.filter((u) => isTestedIn(exam, u));
-        const [y, m, d] = exam.date.split("-").map(Number);
         // First-try scores of the two most recent sessions for this exam (for the home screen).
         const recent = (db
           .prepare(
@@ -536,7 +656,8 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
           id: exam.id,
           name: exam.name,
           date: exam.date,
-          daysLeft: Math.round((new Date(y, m - 1, d).getTime() - today) / 86_400_000),
+          daysLeft: daysUntil(exam, at),
+          progress: examProgress(db, course, exam, at, false),
           contentMix: exam.contentMix,
           units: units.map((u) => ({
             id: u.id,
@@ -553,4 +674,65 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
       }),
     };
   });
+}
+
+// ---------- progress ----------
+
+/**
+ * Where you stand for one exam: what's due, what's unseen, and how much you're predicted to recall
+ * on exam day (FSRS retrievability at the exam date; unseen concepts count as 0).
+ */
+export function examProgress(db: DB, course: Course, exam: Exam, at = clock(), detail = true) {
+  const cands = loadCandidates(db, course, exam, at);
+  const weekEnd = addDays(startOfDay(at), 8);
+  const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null);
+  const seen = cands.filter((c) => c.seen);
+  const examUnits = course.units.filter((u) => exam.units.includes(u.id) && isTestedIn(exam, u));
+  const summary = {
+    concepts: cands.length,
+    seen: seen.length,
+    unseen: cands.length - seen.length,
+    dueNow: cands.filter((c) => c.due).length,
+    dueWeek: cands.filter((c) => c.dueAt && c.dueAt < weekEnd).length,
+    examRecall: mean(cands.map((c) => c.recallAtExam)),
+    recallNow: mean(seen.map((c) => c.recallNow)),
+    // "based on seeded content" until every tested unit is released and seeded
+    complete: examUnits.every((u) => (u.status ?? "complete") === "complete" && cands.some((c) => c.unitId === u.id)),
+    needsNewVersions: cands.filter((c) => c.questions.every((q) => q.shown >= MEMORISED_AFTER)).length,
+  };
+  if (!detail) return { ...summary, units: [], weakest: [], memorised: [] };
+  return {
+    ...summary,
+    units: examUnits.map((u) => {
+      const cs = cands.filter((c) => c.unitId === u.id);
+      const s = cs.filter((c) => c.seen);
+      return {
+        id: u.id,
+        label: unitLabel(u),
+        status: u.status ?? "complete",
+        concepts: cs.length,
+        seen: s.length,
+        dueNow: cs.filter((c) => c.due).length,
+        recallNow: mean(s.map((c) => c.recallNow)),
+        examRecall: mean(cs.map((c) => c.recallAtExam)),
+      };
+    }),
+    // Ranked by predicted exam-day recall: right after a review everything looks ~100% "now",
+    // even a miss, so the exam-day figure is what separates shaky concepts from solid ones.
+    weakest: seen
+      .slice()
+      .sort((a, b) => Number(b.boost) - Number(a.boost) || a.recallAtExam - b.recallAtExam)
+      .slice(0, 8)
+      .map((c) => ({ conceptId: c.conceptId, name: c.name, unitId: c.unitId, recallAtExam: c.recallAtExam, boost: c.boost, due: c.due })),
+    memorised: cands
+      .filter((c) => c.questions.every((q) => q.shown >= MEMORISED_AFTER))
+      .map((c) => ({ conceptId: c.conceptId, name: c.name })),
+  };
+}
+
+export function progressFor(db: DB, courseId: string, examId: string) {
+  const course = loadCourse(db, courseId);
+  const exam = loadExam(course, examId);
+  const at = clock();
+  return { courseId, courseName: course.name, examId, examName: exam.name, date: exam.date, daysLeft: daysUntil(exam, at), ...examProgress(db, course, exam, at) };
 }

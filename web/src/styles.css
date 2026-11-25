@@ -198,3 +198,32 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 .exam-score .pct { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; color: var(--text); }
 .exam-score .up { color: var(--good); font-weight: 600; }
 .exam-score .down { color: var(--bad); font-weight: 600; }
+
+/* Phase 2: session type, exam stats, progress page */
+.unit-chips { margin-top: 10px; }
+.exam-links { display: flex; gap: 18px; align-items: baseline; }
+.exam-stats { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; font-size: 14px; color: var(--muted); }
+.exam-stats strong { color: var(--text); font-weight: 650; }
+.exam-when { font-size: 16px; font-weight: 400; letter-spacing: 0; }
+.stat-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; text-align: center; }
+.stat { display: flex; flex-direction: column; }
+.stat-num { font-size: 30px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
+.stat-label { font-size: 13px; color: var(--muted); }
+.progress-table { width: 100%; border-collapse: collapse; font-size: 14px; }
+.progress-table th { text-align: left; font-size: 12px; font-weight: 600; color: var(--muted); padding: 6px; }
+.progress-table td { padding: 9px 6px; border-top: 1px solid var(--border); vertical-align: middle; }
+.progress-table .num { text-align: right; white-space: nowrap; }
+.progress-table td .tag { margin-left: 6px; }
+.meter { display: flex; align-items: center; gap: 8px; min-width: 120px; }
+.meter-track { position: relative; flex: 1; height: 8px; background: var(--surface-2); border-radius: 4px; overflow: visible; }
+.meter-fill { height: 100%; border-radius: 4px; }
+.meter-target { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--muted); opacity: 0.6; }
+.tone-good { background: var(--good); }
+.tone-ok { background: var(--warn); }
+.tone-low { background: var(--bad); }
+.meter-num { width: 38px; text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); }
+.progress-page .primary.big { margin-top: 24px; }
+@media (max-width: 560px) {
+  .stat-grid { grid-template-columns: repeat(2, 1fr); }
+  .progress-table th:nth-child(3), .progress-table td:nth-child(3) { display: none; }
+}

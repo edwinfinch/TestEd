@@ -3,6 +3,13 @@ import { api, type CourseInfo, type ExamInfo, type Overview } from "./api.ts";
 import { go } from "./App.tsx";
 
 const SIZES = [10, 20, 30, 40];
+type Kind = "daily" | "focused" | "new";
+const KINDS: { id: Kind; label: string; hint: string }[] = [
+  { id: "daily", label: "Daily review", hint: "What's due, then new concepts, mixed across lectures. The default." },
+  { id: "focused", label: "Focused study", hint: "Chosen lectures only: due first, then your weakest, then new." },
+  { id: "new", label: "New material", hint: "Only concepts you haven't seen yet, from chosen lectures." },
+];
+export const pctText = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function coverageLines(exam: ExamInfo): string[] {
@@ -39,6 +46,8 @@ export function Home() {
   const [custom, setCustom] = useState("");
   const [busy, setBusy] = useState(false);
   const [showUnits, setShowUnits] = useState(false);
+  const [kind, setKind] = useState<Kind>("daily");
+  const [chosenUnits, setChosenUnits] = useState<string[]>([]);
 
   const load = () =>
     api
@@ -71,7 +80,8 @@ export function Home() {
     setBusy(true);
     setError(null);
     try {
-      const s = await api.startSession(course.id, exam.id, effectiveSize);
+      const units = kind === "daily" ? undefined : chosenUnits.filter((u) => exam.units.some((x) => x.id === u));
+      const s = await api.startSession(course.id, exam.id, effectiveSize, kind, units);
       if (s.note) sessionStorage.setItem(`note-${s.sessionId}`, s.note);
       go(`/session/${s.sessionId}`);
     } catch (e) {
@@ -150,6 +160,7 @@ export function Home() {
                     ))}
                     <div>{plural(e.testedQuestions, "question")} in the bank</div>
                     <LastScore exam={e} />
+                    <ExamStats exam={e} />
                     {e.units.some((u) => u.sourceChanged) && (
                       <div className="warn-text">Slides changed since seeding: {e.units.filter((u) => u.sourceChanged).map((u) => u.id).join(", ")}</div>
                     )}
@@ -159,9 +170,14 @@ export function Home() {
             </div>
             {exam && (
               <>
-                <button className="linkish" onClick={() => setShowUnits((v) => !v)}>
-                  {showUnits ? "Hide" : "Show"} units
-                </button>
+                <div className="exam-links">
+                  <a className="linkish" href={`#/progress/${course.id}/${exam.id}`}>
+                    View progress →
+                  </a>
+                  <button className="linkish" onClick={() => setShowUnits((v) => !v)}>
+                    {showUnits ? "Hide" : "Show"} units
+                  </button>
+                </div>
                 {showUnits && (
                   <table className="units">
                     <tbody>
@@ -179,6 +195,35 @@ export function Home() {
                   </table>
                 )}
               </>
+            )}
+          </section>
+
+          <section className="section">
+            <h2 className="label">Session type</h2>
+            <div className="chips">
+              {KINDS.map((k) => (
+                <button key={k.id} className={`chip ${kind === k.id ? "on" : ""}`} onClick={() => setKind(k.id)}>
+                  {k.label}
+                </button>
+              ))}
+            </div>
+            <p className="muted small">{KINDS.find((k) => k.id === kind)!.hint}</p>
+            {kind !== "daily" && exam && (
+              <div className="chips unit-chips">
+                {exam.units
+                  .filter((u) => u.tested && u.concepts > 0)
+                  .map((u) => (
+                    <button
+                      key={u.id}
+                      className={`chip small ${chosenUnits.includes(u.id) ? "on" : ""}`}
+                      title={u.label}
+                      onClick={() => setChosenUnits((cur) => (cur.includes(u.id) ? cur.filter((x) => x !== u.id) : [...cur, u.id]))}
+                    >
+                      {u.label.replace(/^Lecture (\d+) \((.*)\)$/, "L$1 · $2")}
+                    </button>
+                  ))}
+                <span className="muted small">{chosenUnits.length ? "" : "None chosen = all lectures"}</span>
+              </div>
             )}
           </section>
 
@@ -205,7 +250,7 @@ export function Home() {
 
           {error && <p className="error">{error}</p>}
           <button className="primary big" disabled={busy || !exam || !sizeOk || !exam.testedQuestions} onClick={start}>
-            Start practice · {sizeOk ? effectiveSize : "?"} questions
+            Start {KINDS.find((k) => k.id === kind)!.label.toLowerCase()} · {sizeOk ? effectiveSize : "?"} questions
           </button>
         </>
       )}
@@ -240,6 +285,24 @@ function LastScore({ exam }: { exam: ExamInfo }) {
           {delta > 0 ? "▲" : "▼"} {Math.abs(delta)}
         </span>
       )}
+    </div>
+  );
+}
+
+function ExamStats({ exam }: { exam: ExamInfo }) {
+  const p = exam.progress;
+  if (!p.concepts) return null;
+  return (
+    <div className="exam-stats">
+      <span>
+        <strong>{p.dueNow}</strong> due today
+      </span>
+      <span>
+        <strong>{p.unseen}</strong> not seen yet
+      </span>
+      <span title="Predicted share of concepts you'd recall on exam day if you stopped studying now. Unseen concepts count as 0.">
+        <strong>{pctText(p.examRecall)}</strong> exam-day recall{p.complete ? "" : "*"}
+      </span>
     </div>
   );
 }

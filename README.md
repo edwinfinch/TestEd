@@ -22,6 +22,16 @@ npm run import -- psych-257     # load into data/tester.db without starting the 
 - `courses/<id>/questions/*.json`: question batches written by Claude
 - `data/tester.db`: your study history (not in git)
 
+## Spaced review
+
+Each concept has an FSRS memory card. Daily review asks what's due, then new concepts, then whatever is at risk before the exam. The progress page (**View progress** on the home screen) shows predicted exam-day recall per lecture.
+
+To try the schedule on a different day without waiting:
+
+```bash
+TESTED_NOW=2026-12-01T09:00 npm start
+```
+
 ## Development
 
 ```bash

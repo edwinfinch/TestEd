@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Home } from "./Home.tsx";
+import { ProgressView } from "./Progress.tsx";
 import { Session } from "./Session.tsx";
 import { SummaryView } from "./Summary.tsx";
 
@@ -8,9 +9,16 @@ import { SummaryView } from "./Summary.tsx";
 //   #/session/12          answering session 12
 //   #/session/12/review   session 12, looking back at the last answered question
 //   #/summary/12          results for session 12
-type Route = { view: "home" } | { view: "session"; id: number; review: boolean } | { view: "summary"; id: number };
+//   #/progress/c/e        progress for exam e of course c
+type Route =
+  | { view: "home" }
+  | { view: "session"; id: number; review: boolean }
+  | { view: "summary"; id: number }
+  | { view: "progress"; course: string; exam: string };
 
 function parse(hash: string): Route {
+  const p = hash.match(/^#\/progress\/([^/]+)\/([^/]+)/);
+  if (p) return { view: "progress", course: decodeURIComponent(p[1]), exam: decodeURIComponent(p[2]) };
   const m = hash.match(/^#\/(session|summary)\/(\d+)(\/review)?/);
   if (!m) return { view: "home" };
   return m[1] === "session" ? { view: "session", id: Number(m[2]), review: !!m[3] } : { view: "summary", id: Number(m[2]) };
@@ -42,6 +50,7 @@ export function App() {
         {route.view === "home" && <Home />}
         {route.view === "session" && <Session key={`${route.id}-${route.review}`} sessionId={route.id} startInReview={route.review} />}
         {route.view === "summary" && <SummaryView key={route.id} sessionId={route.id} />}
+        {route.view === "progress" && <ProgressView key={`${route.course}/${route.exam}`} courseId={route.course} examId={route.exam} />}
       </main>
     </div>
   );
