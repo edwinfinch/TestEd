@@ -85,6 +85,10 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX review_state_due ON review_state (course_id, due);
   `,
+  // Phase 3: why an attempt happened. NULL = scheduled question; 'elaboration' = typed prompt added after a miss/unsure.
+  `
+  ALTER TABLE attempts ADD COLUMN purpose TEXT;
+  `,
 ];
 
 export function openDb(file = DEFAULT_DB_PATH): DB {

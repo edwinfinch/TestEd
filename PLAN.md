@@ -1,6 +1,6 @@
 # TestEd: Practice-Testing App Plan
 
-Status: **Phases 1 and 2 built** (2026-11-23). See §9 for what's next.
+Status: **Phases 1–3 built** (Phase 3 on 2026-11-25). See §9 for what's next.
 
 A local web app for practice testing, built on four evidence-based learning principles. It replaces the one-off PDF exams made by the `psych-practice-exam` skill with a question bank that keeps growing, scheduled review, and short feedback after each question.
 
@@ -457,12 +457,21 @@ Each phase ends with something you can use.
 - Dashboard
 - **Done when:** daily review shows the right concepts across several days, which we'll check with test data that simulates time passing.
 
-**Phase 3: Elaboration and the Claude loop**
+**Phase 3: Elaboration and the Claude loop** ✅ built 2026-11-25
 - The `recall` format, self-grading and elaboration prompts in sessions
 - Typed-answer export
 - The `report` script
 - The revised skill, then seeding both current courses
 - **Done when:** a full cycle works end to end: seed, study, report, top up, study.
+
+As built:
+- **Typed recall** (`formats/recall.ts`): `prompt`, `modelAnswer`, `keyPoints` (2–5), optional `connects`. In a session you type an answer, press ⌘↵ to see the model answer, tick the key points you covered, and grade yourself: 1 missed it · 2 partly · 3 got it. Self-grades map to FSRS as Again / Hard / Good. Recall prompts live in their own batch files (`…-recall.json`) that add questions to existing concepts.
+- **Recall share:** daily and focused sessions swap `recallShare` (default 20%) of their questions for typed recall, only on concepts you've already seen and at most one per concept. New-material sessions stay multiple choice.
+- **Elaboration prompts:** a multiple-choice miss or an Unsure answer queues that concept's typed prompt 2–4 questions later (a miss also still gets its multiple-choice second look). Capped at max(2, session size ÷ 5) per session. They're practice: recorded with `purpose = 'elaboration'` and don't move the schedule.
+- **Scores:** the first-try score (summary and home screen) counts multiple choice only, like the real exam. Typed answers are summarised separately as got it / partly / missed.
+- **Export:** "Export for Claude review" on the results screen copies the session's typed answers as Markdown and saves them to `exports/<course>/<date>-session-<id>.md`; `npm run export -- [session-id]` does the same.
+- **Report:** `npm run report -- <course> [--exam id] [--unit id] [--since YYYY-MM-DD]` prints exam status, the bank by unit (concepts, MCQ, recall, seeded coverage, changed sources), confident misses, weakest by exam-day recall, concepts needing new versions, gaps (fewer than 2 MCQ versions or no recall prompt), typed answers graded missed/partial, most-missed questions, open flags, and per-concept detail for a unit.
+- **Skill:** `.claude/skills/tested-question-bank/SKILL.md` (seed, re-seed, top up, fix flags, course setup) replaces `psych-practice-exam` for this app.
 
 **Phase 4: Mock exams and polish**
 - Mock exams with results at the end and the list of questions to open one at a time

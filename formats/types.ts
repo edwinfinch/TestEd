@@ -18,6 +18,7 @@ export interface Presented {
   stem: string;
   statements?: string[];
   polarity?: "normal" | "not";
+  angle?: string; // typed recall: explain / why / connect / example / compare
   options: PresentedOption[];
 }
 
@@ -28,6 +29,7 @@ export interface OptionNote {
 }
 
 export interface Feedback {
+  format?: "mcq";
   correct: boolean;
   correctOptionId: string;
   correctLetter: string;
@@ -37,6 +39,18 @@ export interface Feedback {
   why: string; // why the correct option is right
   hook: string | null;
   others: OptionNote[]; // explanations for the remaining options
+}
+
+export type SelfGrade = "missed" | "partial" | "got_it";
+
+export interface RecallFeedback {
+  format: "recall";
+  correct: boolean; // self-graded "got it"
+  selfGrade: SelfGrade;
+  response: string; // what you typed
+  keyPointsHit: number[]; // key points you ticked as covered
+  modelAnswer: string;
+  keyPoints: string[];
 }
 
 /**
@@ -51,5 +65,5 @@ export interface FormatModule<Q = any> {
   /** Extra checks beyond the schema (references, quality tells). */
   check(q: Q, where: string): Issue[];
   present(q: Q, rand: () => number): Presented;
-  feedback(q: Q, presented: Presented, response: unknown): Feedback;
+  feedback(q: Q, presented: Presented, response: unknown): Feedback | RecallFeedback;
 }

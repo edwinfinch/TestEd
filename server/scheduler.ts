@@ -24,7 +24,9 @@ const FACTOR = Math.pow(0.9, -1 / DECAY) - 1;
 export type Grade = "again" | "hard" | "good";
 
 /** The rating map (PLAN.md §5.2). */
-export function gradeFor(correct: boolean, confidence: "sure" | "unsure" | null): Grade {
+export function gradeFor(correct: boolean, confidence: "sure" | "unsure" | null, selfGrade?: string | null): Grade {
+  // Typed recall: your own grade against the model answer.
+  if (selfGrade) return selfGrade === "got_it" ? "good" : selfGrade === "partial" ? "hard" : "again";
   if (!correct) return "again";
   return confidence === "sure" ? "good" : "hard";
 }
@@ -93,12 +95,13 @@ export function applyReview(
   correct: boolean,
   confidence: "sure" | "unsure" | null,
   at: Date,
+  selfGrade?: string | null,
 ): { grade: Grade; due: Date } {
   const row = db
     .prepare("SELECT card_json, priority_boost FROM review_state WHERE course_id = ? AND concept_id = ?")
     .get(course.id, conceptId) as { card_json: string; priority_boost: number } | undefined;
   const card = row ? parseCard(row.card_json) : createEmptyCard(at);
-  const grade = gradeFor(correct, confidence);
+  const grade = gradeFor(correct, confidence, selfGrade);
   const next = scheduler.next(card, at, RATING[grade]).card;
   next.due = capForExam(next.due, at, nextExamFor(course, unitId, at));
   let boost = row?.priority_boost ?? 0;
@@ -128,7 +131,7 @@ export function rebuildReviewState(db: DB, courseId: string) {
   const course: Course = JSON.parse(row.config_json);
   const attempts = db
     .prepare(
-      `SELECT a.id, a.session_id, a.concept_id, a.correct, a.confidence, a.answered_at, a.is_retest, c.unit_id
+      `SELECT a.id, a.session_id, a.concept_id, a.correct, a.confidence, a.self_grade, a.answered_at, a.is_retest, c.unit_id
        FROM attempts a JOIN concepts c ON c.course_id = a.course_id AND c.id = a.concept_id
        WHERE a.course_id = ? ORDER BY a.id`,
     )
@@ -140,7 +143,7 @@ export function rebuildReviewState(db: DB, courseId: string) {
     const key = `${a.session_id}:${a.concept_id}`;
     if (a.is_retest || seen.has(key) || a.correct == null) continue;
     seen.add(key);
-    const { grade } = applyReview(db, course, a.concept_id, a.unit_id, !!a.correct, a.confidence, new Date(a.answered_at));
+    const { grade } = applyReview(db, course, a.concept_id, a.unit_id, !!a.correct, a.confidence, new Date(a.answered_at), a.self_grade);
     db.prepare("UPDATE attempts SET rating = ? WHERE id = ?").run(grade, a.id);
     n++;
   }

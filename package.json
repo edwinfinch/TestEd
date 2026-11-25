@@ -10,7 +10,9 @@
     "validate": "node --disable-warning=ExperimentalWarning --import tsx scripts/validate.ts",
     "import": "node --disable-warning=ExperimentalWarning --import tsx scripts/import.ts",
     "typecheck": "tsc --noEmit",
-    "test": "node --disable-warning=ExperimentalWarning --import tsx --test tests/*.test.ts"
+    "test": "node --disable-warning=ExperimentalWarning --import tsx --test tests/*.test.ts",
+    "report": "node --disable-warning=ExperimentalWarning --import tsx scripts/report.ts",
+    "export": "node --disable-warning=ExperimentalWarning --import tsx scripts/export.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",

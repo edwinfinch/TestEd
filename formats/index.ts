@@ -1,9 +1,11 @@
 import { mcq } from "./mcq.ts";
+import { recall } from "./recall.ts";
 import type { FormatModule } from "./types.ts";
 
-// Register new formats here (Phase 3 adds "recall").
+// Register new formats here.
 export const FORMATS: Record<string, FormatModule> = {
   [mcq.id]: mcq,
+  [recall.id]: recall,
 };
 
 export function getFormat(id: string): FormatModule {
@@ -12,4 +14,4 @@ export function getFormat(id: string): FormatModule {
   return f;
 }
 
-export type { FormatModule, Presented, Feedback, Issue } from "./types.ts";
+export type { FormatModule, Presented, Feedback, Issue, RecallFeedback, SelfGrade } from "./types.ts";

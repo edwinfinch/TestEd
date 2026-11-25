@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type AnswerResult, type Review } from "./api.ts";
+import { api, type AnswerResult, type McqResult, type RecallResult, type Reveal, type Review, type SelfGrade } from "./api.ts";
 import type { Item } from "./api.ts";
 import { go } from "./App.tsx";
 import { md } from "./md.ts";
@@ -17,6 +17,21 @@ const UNDO = isMac ? "⌘Z" : "Ctrl+Z";
 const REDO = isMac ? "⌘⇧Z" : "Ctrl+Shift+Z";
 
 type Presented = Item["presented"];
+type AnyResult = AnswerResult | Extract<Review, { found: true }>["result"];
+const isRecall = (r: AnyResult | null): r is RecallResult => !!r && r.format === "recall";
+const GRADES: { id: SelfGrade; label: string; key: string }[] = [
+  { id: "missed", label: "Missed it", key: "1" },
+  { id: "partial", label: "Partly", key: "2" },
+  { id: "got_it", label: "Got it", key: "3" },
+];
+const ANGLE_LABEL: Record<string, string> = {
+  explain: "Explain it",
+  why: "Why?",
+  connect: "Connect it",
+  example: "Your own example",
+  compare: "Compare",
+  applied: "Apply it",
+};
 
 /**
  * A practice session. Two views:
@@ -35,6 +50,9 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<string | null>(() => sessionStorage.getItem(`note-${sessionId}`));
+  const [recallText, setRecallText] = useState("");
+  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const [hits, setHits] = useState<number[]>([]);
   const shownAt = useRef(performance.now());
 
   const loadNext = useCallback(
@@ -52,6 +70,9 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         setChoice(null);
         setConfidence(null);
         setResult(null);
+        setRecallText("");
+        setReveal(null);
+        setHits([]);
         shownAt.current = performance.now();
         window.scrollTo({ top: 0 });
       } catch (e) {
@@ -87,6 +108,41 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
       setBusy(false);
     }
   }, [item, choice, confidence, busy, result, sessionId]);
+
+  /** Typed recall: show the model answer once you've written yours (your text is locked from here on). */
+  const doReveal = useCallback(async () => {
+    if (!item || reveal || item.presented.format !== "recall") return;
+    try {
+      const r = await api.reveal(sessionId, item.questionId);
+      setReveal(r);
+      (document.activeElement as HTMLElement | null)?.blur();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [item, reveal, sessionId]);
+
+  const gradeRecall = useCallback(
+    async (selfGrade: SelfGrade) => {
+      if (!item || !reveal || result || busy) return;
+      setBusy(true);
+      setError(null);
+      try {
+        const r = await api.answer(sessionId, {
+          questionId: item.questionId,
+          response: { text: recallText, selfGrade, keyPointsHit: hits },
+          responseMs: performance.now() - shownAt.current,
+        });
+        setResult(r);
+        setNote(null);
+        sessionStorage.removeItem(`note-${sessionId}`);
+      } catch (e) {
+        setError((e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [item, reveal, result, busy, sessionId, recallText, hits],
+  );
 
   const flash = (msg: string) => {
     setToast(msg);
@@ -136,13 +192,14 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
 
   // Keyboard: 1–6 or A–F choose · Q sure · W unsure · Enter check/next · Cmd-Z back · Cmd-Shift-Z forward.
   // The handler reads the latest state through a ref so fast typing never sees stale values.
-  const latest = useRef({ item, result, review, submit, loadNext, back, forward, exitReview });
-  latest.current = { item, result, review, submit, loadNext, back, forward, exitReview };
+  const latest = useRef({ item, result, review, submit, loadNext, back, forward, exitReview, reveal, doReveal, gradeRecall });
+  latest.current = { item, result, review, submit, loadNext, back, forward, exitReview, reveal, doReveal, gradeRecall };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = latest.current;
       const t = e.target as HTMLElement;
-      if (t.closest("input, textarea, select")) return; // keep native undo/typing in fields
+      // Keep native typing and undo in text fields (checkboxes and buttons don't count).
+      if (t.closest('textarea, select, input:not([type="checkbox"]):not([type="radio"])')) return;
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         e.shiftKey ? s.forward() : s.back();
@@ -158,6 +215,17 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         return;
       }
       if (!s.item) return;
+      if (s.item.presented.format === "recall") {
+        // Typed recall: Enter shows the model answer (or moves on once graded); 1–3 grade yourself.
+        if (enter) {
+          e.preventDefault();
+          if (s.result) s.loadNext();
+          else if (!s.reveal) s.doReveal();
+          return;
+        }
+        if (s.reveal && !s.result && /^[1-3]$/.test(e.key)) s.gradeRecall(GRADES[Number(e.key) - 1].id);
+        return;
+      }
       if (enter) {
         e.preventDefault();
         s.result ? s.loadNext() : s.submit();
@@ -200,15 +268,36 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
             </button>
           </div>
         </div>
-        <QuestionCard presented={review.presented} retest={review.retest} choice={review.choice} result={review.result} />
-        <FeedbackPanel
-          key={review.attemptId}
-          result={review.result}
-          courseId={review.courseId}
-          questionId={review.questionId}
-          nextLabel={returnLabel}
-          onNext={exitReview}
-        />
+        {isRecall(review.result) ? (
+          <>
+            <RecallCard presented={review.presented} elaboration={review.elaboration} text={review.result.response} locked />
+            <RecallPanel
+              key={review.attemptId}
+              modelAnswer={review.result.modelAnswer}
+              keyPoints={review.result.keyPoints}
+              hits={review.result.keyPointsHit}
+              graded={review.result}
+              concept={review.result.concept}
+              sources={review.result.sources}
+              courseId={review.courseId}
+              questionId={review.questionId}
+              nextLabel={returnLabel}
+              onNext={exitReview}
+            />
+          </>
+        ) : (
+          <>
+            <QuestionCard presented={review.presented} retest={review.retest} choice={review.choice} result={review.result} />
+            <FeedbackPanel
+              key={review.attemptId}
+              result={review.result}
+              courseId={review.courseId}
+              questionId={review.questionId}
+              nextLabel={returnLabel}
+              onNext={exitReview}
+            />
+          </>
+        )}
         {toast && <div className="toast">{toast}</div>}
         <p className="muted small hint">
           {UNDO} further back · {REDO} or Enter to return
@@ -236,7 +325,29 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
       </div>
       {note && <div className="banner">{note}</div>}
 
-      <QuestionCard presented={p} retest={item.retest} choice={choice} result={result} onChoose={result ? undefined : setChoice}>
+      {p.format === "recall" ? (
+        <>
+          <RecallCard presented={p} elaboration={item.elaboration} text={recallText} onText={setRecallText} locked={!!reveal} onReveal={doReveal} />
+          {reveal && (
+            <RecallPanel
+              modelAnswer={reveal.modelAnswer}
+              keyPoints={reveal.keyPoints}
+              hits={isRecall(result) ? result.keyPointsHit : hits}
+              onToggle={result ? undefined : (i) => setHits((h) => (h.includes(i) ? h.filter((x) => x !== i) : [...h, i]))}
+              graded={isRecall(result) ? result : null}
+              onGrade={gradeRecall}
+              busy={busy}
+              concept={reveal.concept}
+              sources={reveal.sources}
+              courseId={item.courseId}
+              questionId={item.questionId}
+              nextLabel="Next"
+              onNext={result ? () => loadNext() : undefined}
+            />
+          )}
+        </>
+      ) : (
+      <QuestionCard presented={p} retest={item.retest} choice={choice} result={result as McqResult | null} onChoose={result ? undefined : setChoice}>
         {!result && (
           <div className="answer-bar">
             <div className="confidence" role="radiogroup" aria-label="How sure are you?">
@@ -254,8 +365,9 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
           </div>
         )}
       </QuestionCard>
+      )}
 
-      {result && (
+      {result && !isRecall(result) && (
         <FeedbackPanel
           key={result.attemptId}
           result={result}
@@ -268,9 +380,15 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
       {error && <p className="error">{error}</p>}
       {toast && <div className="toast">{toast}</div>}
       <p className="muted small hint">
-        {result
-          ? `Enter for next · ${UNDO} to look back at the previous question`
-          : `1–${p.options.length} or A–${p.options.at(-1)!.letter} to choose · Q sure · W unsure · Enter to check · ${UNDO} previous question`}
+        {p.format === "recall"
+          ? result
+            ? `Enter for next · ${UNDO} to look back`
+            : reveal
+              ? "Tick the key points you covered · 1 missed it · 2 partly · 3 got it"
+              : `Write your answer, then ${isMac ? "⌘" : "Ctrl+"}Enter to compare it with the model answer`
+          : result
+            ? `Enter for next · ${UNDO} to look back at the previous question`
+            : `1–${p.options.length} or A–${p.options.at(-1)!.letter} to choose · Q sure · W unsure · Enter to check · ${UNDO} previous question`}
       </p>
     </div>
   );
@@ -287,12 +405,12 @@ function QuestionCard({
   presented: Presented;
   retest: boolean;
   choice: string | null;
-  result: AnswerResult | Extract<Review, { found: true }>["result"] | null;
+  result: AnyResult | null;
   onChoose?: (id: string) => void;
   children?: React.ReactNode;
 }) {
   const optionState = (id: string) => {
-    if (!result) return choice === id ? "selected" : "";
+    if (!result || isRecall(result)) return choice === id ? "selected" : "";
     if (id === result.correctOptionId) return "correct";
     if (id === result.chosenOptionId) return "wrong";
     return "dim";
@@ -325,8 +443,8 @@ function QuestionCard({
           >
             <span className="letter">{o.letter}</span>
             <span className="option-text" dangerouslySetInnerHTML={md(o.text)} />
-            {result && o.id === result.correctOptionId && <span className="mark">✓</span>}
-            {result && !result.correct && o.id === result.chosenOptionId && <span className="mark">✗</span>}
+            {result && !isRecall(result) && o.id === result.correctOptionId && <span className="mark">✓</span>}
+            {result && !isRecall(result) && !result.correct && o.id === result.chosenOptionId && <span className="mark">✗</span>}
           </button>
         ))}
       </div>
@@ -342,7 +460,7 @@ function FeedbackPanel({
   nextLabel,
   onNext,
 }: {
-  result: AnswerResult | Extract<Review, { found: true }>["result"];
+  result: AnyResult;
   courseId: string;
   questionId: string;
   nextLabel: string;
@@ -350,6 +468,7 @@ function FeedbackPanel({
 }) {
   const nextRef = useRef<HTMLButtonElement>(null);
   useEffect(() => nextRef.current?.focus({ preventScroll: true }), []);
+  if (isRecall(result)) return null;
   const verdictNote = result.correct
     ? result.confidence === "unsure"
       ? "Right, but you weren't sure. Read why so it sticks."
@@ -382,6 +501,7 @@ function FeedbackPanel({
         </div>
       )}
       {result.retestQueued && <p className="muted small">This concept will come back in a few questions, worded differently.</p>}
+      {result.elaborationQueued && <p className="muted small">In a couple of questions you'll explain this in your own words.</p>}
 
       <details className="more">
         <summary>More detail</summary>
@@ -477,5 +597,180 @@ function FlagButton({ courseId, questionId, attemptId }: { courseId: string; que
       </button>
       {state === "error" && <span className="error small">Couldn't save the flag.</span>}
     </div>
+  );
+}
+
+function RecallCard({
+  presented: p,
+  elaboration,
+  text,
+  onText,
+  locked,
+  onReveal,
+}: {
+  presented: Presented;
+  elaboration?: boolean;
+  text: string;
+  onText?: (t: string) => void;
+  locked: boolean;
+  onReveal?: () => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  useEffect(() => {
+    if (!locked) ref.current?.focus({ preventScroll: true });
+  }, [locked]);
+  const angle = p.angle;
+  return (
+    <article className="card question recall">
+      <div className="badges">
+        <span className="tag tag-neutral">Typed answer</span>
+        {elaboration && <span className="tag tag-retest">Explain it: you just missed or weren't sure</span>}
+        {angle && ANGLE_LABEL[angle] && <span className="tag tag-neutral">{ANGLE_LABEL[angle]}</span>}
+      </div>
+      <p className="stem" dangerouslySetInnerHTML={md(p.stem)} />
+      {locked ? (
+        <div className="your-answer">
+          <h3>Your answer</h3>
+          {text.trim() ? <p className="typed">{text}</p> : <p className="muted">(left blank)</p>}
+        </div>
+      ) : (
+        <>
+          <textarea
+            ref={ref}
+            className="recall-input"
+            rows={5}
+            placeholder="Write it in your own words, as if explaining to a classmate…"
+            value={text}
+            onChange={(e) => onText?.(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                onReveal?.();
+              }
+            }}
+          />
+          <div className="answer-bar">
+            <span className="muted small">{text.trim() ? "" : "Even a rough attempt helps: retrieving is what builds memory."}</span>
+            <button className="primary" onClick={onReveal}>
+              Compare with model answer <kbd>{isMac ? "⌘↵" : "Ctrl↵"}</kbd>
+            </button>
+          </div>
+        </>
+      )}
+    </article>
+  );
+}
+
+function RecallPanel({
+  modelAnswer,
+  keyPoints,
+  hits,
+  onToggle,
+  graded,
+  onGrade,
+  busy,
+  concept,
+  sources,
+  courseId,
+  questionId,
+  nextLabel,
+  onNext,
+}: {
+  modelAnswer: string;
+  keyPoints: string[];
+  hits: number[];
+  onToggle?: (i: number) => void;
+  graded: RecallResult | null;
+  onGrade?: (g: SelfGrade) => void;
+  busy?: boolean;
+  concept: { name: string; unit: string; summary: string | null };
+  sources: { role: string; text: string }[];
+  courseId: string;
+  questionId: string;
+  nextLabel: string;
+  onNext?: () => void;
+}) {
+  const nextRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (graded) nextRef.current?.focus({ preventScroll: true });
+  }, [graded]);
+  const tone = graded ? (graded.selfGrade === "got_it" ? "is-correct" : graded.selfGrade === "missed" ? "is-wrong" : "is-partial") : "is-pending";
+  return (
+    <section className={`card feedback recall-panel ${tone}`} aria-live="polite">
+      <div className="fb-block">
+        <h3>Model answer</h3>
+        <p dangerouslySetInnerHTML={md(modelAnswer)} />
+      </div>
+      <div className="fb-block">
+        <h3>Key points {onToggle ? "· tick the ones your answer covered" : ""}</h3>
+        <ul className="keypoints">
+          {keyPoints.map((k, i) => (
+            <li key={i}>
+              <label className={onToggle ? "" : "readonly"}>
+                <input type="checkbox" checked={hits.includes(i)} disabled={!onToggle} onChange={() => onToggle?.(i)} />
+                <span dangerouslySetInnerHTML={md(k)} />
+              </label>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      {!graded ? (
+        <div className="grade-row">
+          <span className="muted small">How did you do?</span>
+          {GRADES.map((g) => (
+            <button key={g.id} className={`chip grade-${g.id}`} disabled={busy} onClick={() => onGrade?.(g.id)}>
+              {g.label} <kbd>{g.key}</kbd>
+            </button>
+          ))}
+        </div>
+      ) : (
+        <>
+          <div className="verdict">
+            <strong>{GRADES.find((g) => g.id === graded.selfGrade)!.label}</strong>
+            <p className="verdict-note">
+              {graded.selfGrade === "got_it"
+                ? "Explaining it yourself is what makes it stick."
+                : graded.selfGrade === "partial"
+                  ? "Close. The key points you missed are what to add next time."
+                  : "Now that you've seen the model answer, try saying it back to yourself once before moving on."}
+            </p>
+          </div>
+          <details className="more">
+            <summary>More detail</summary>
+            <div className="fb-block">
+              <h3>Concept</h3>
+              <p>
+                <strong>{concept.name}</strong> · {concept.unit}
+                {concept.summary && (
+                  <>
+                    <br />
+                    <span dangerouslySetInnerHTML={md(concept.summary)} />
+                  </>
+                )}
+              </p>
+            </div>
+            <div className="fb-block">
+              <h3>Source</h3>
+              <ul className="sources">
+                {sources.map((s, i) => (
+                  <li key={i}>
+                    {s.role === "supporting" && <span className="tag tag-supporting">supporting</span>} {s.text}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </details>
+          <div className="fb-actions">
+            <FlagButton courseId={courseId} questionId={questionId} attemptId={graded.attemptId} />
+            {onNext && (
+              <button ref={nextRef} className="primary" onClick={onNext}>
+                {nextLabel} <kbd>↵</kbd>
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </section>
   );
 }

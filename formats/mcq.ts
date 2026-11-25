@@ -190,6 +190,7 @@ export const mcq: FormatModule<Mcq> = {
     const letter = (id: string) => presented.options.find((o) => o.id === id)?.letter ?? "?";
     const why = q.optionWhy ?? {};
     return {
+      format: "mcq",
       correct: chosen === q.answer,
       correctOptionId: q.answer,
       correctLetter: letter(q.answer),

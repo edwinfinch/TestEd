@@ -227,3 +227,24 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
   .stat-grid { grid-template-columns: repeat(2, 1fr); }
   .progress-table th:nth-child(3), .progress-table td:nth-child(3) { display: none; }
 }
+
+/* Phase 3: typed recall */
+.recall-input { width: 100%; min-height: 120px; resize: vertical; background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; font: inherit; line-height: 1.5; color: var(--text); }
+.recall-input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.your-answer h3 { font-size: 12.5px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin: 0 0 4px; }
+.your-answer .typed { white-space: pre-wrap; margin: 0; padding: 10px 12px; background: var(--surface-2); border-radius: 8px; }
+.keypoints { list-style: none; padding: 0; margin: 4px 0 0; display: grid; gap: 6px; }
+.keypoints label { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; }
+.keypoints label.readonly { cursor: default; }
+.keypoints input { margin-top: 4px; accent-color: var(--accent); width: 16px; height: 16px; flex: none; }
+.grade-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); }
+.grade-row .grade-missed:hover { border-color: var(--bad); }
+.grade-row .grade-partial:hover { border-color: var(--warn); }
+.grade-row .grade-got_it:hover { border-color: var(--good); }
+.feedback.is-partial { border-left-color: var(--warn); }
+.feedback.is-partial .verdict strong { color: var(--warn); }
+.feedback.is-pending { border-left-color: var(--accent); }
+.typed-card { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; }
+.typed-card h2 { margin: 0; }
+.typed-card p { margin: 2px 0 0; }
+.typed-card .exported { flex-basis: 100%; color: var(--good); margin: 0; }

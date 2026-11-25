@@ -14,6 +14,23 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
   const [s, setS] = useState<Summary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [exported, setExported] = useState<string | null>(null);
+
+  async function exportTyped() {
+    try {
+      const r = await api.exportTyped(sessionId);
+      let copied = false;
+      try {
+        await navigator.clipboard.writeText(r.markdown);
+        copied = true;
+      } catch {
+        /* clipboard can be unavailable; the file is still saved */
+      }
+      setExported(`${copied ? "Copied to the clipboard and saved" : "Saved"} to ${r.file ?? "exports/"}. Paste it into the Claude app for a review.`);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }
 
   useEffect(() => {
     api.summary(sessionId).then(setS).catch((e) => setError(e.message));
@@ -86,6 +103,21 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
         </div>
         {!s.finished && <p className="muted small">Ended early: {s.answered} answers saved.</p>}
       </section>
+
+      {s.typed.total > 0 && (
+        <section className="card typed-card">
+          <div>
+            <h2>Typed answers</h2>
+            <p className="muted small">
+              {s.typed.gotIt} got it · {s.typed.partial} partly · {s.typed.missed} missed
+            </p>
+          </div>
+          <button className="chip" onClick={exportTyped}>
+            Export for Claude review
+          </button>
+          {exported && <p className="small exported">{exported}</p>}
+        </section>
+      )}
 
       {s.focus.length > 0 && (
         <section className="card focus">

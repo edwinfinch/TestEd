@@ -179,6 +179,8 @@ export function validateCourse(dir: string): ValidationResult {
     else questions.set(q.id, { q, file, batch });
     issues.push(...fmt.check(q, where));
 
+    for (const cid of q.connects ?? [])
+      if (!concepts.has(cid)) err(where, `connects to unknown concept "${cid}"`);
     const concept = concepts.get(q.concept)?.concept;
     if (!concept) err(where, `concept "${q.concept}" isn't defined in any batch`);
     if (q.angle && !(KNOWN_ANGLES as readonly string[]).includes(q.angle))

@@ -1,4 +1,4 @@
-import type { answer, currentItem, overview, progressFor, reviewAttempt, summary } from "../../server/sessions.ts";
+import type { answer, currentItem, overview, progressFor, revealRecall, reviewAttempt, summary } from "../../server/sessions.ts";
 
 export type Overview = { courses: ReturnType<typeof overview>; import: ImportStatus };
 export type CourseInfo = Overview["courses"][number];
@@ -9,6 +9,10 @@ export type AnswerResult = ReturnType<typeof answer>;
 export type Summary = ReturnType<typeof summary>;
 export type Review = ReturnType<typeof reviewAttempt>;
 export type Progress = ReturnType<typeof progressFor>;
+export type Reveal = ReturnType<typeof revealRecall>;
+export type McqResult = Exclude<AnswerResult, { format: "recall" }>;
+export type RecallResult = Extract<AnswerResult, { format: "recall" }>;
+export type SelfGrade = "missed" | "partial" | "got_it";
 export interface ImportStatus {
   at: string;
   results: {
@@ -38,7 +42,12 @@ export const api = {
     call<{ sessionId: number; size: number; note: string | null }>("POST", "/api/sessions", { courseId, examId, size, kind, units }),
   progress: (courseId: string, examId: string) => call<Progress>("GET", `/api/progress/${encodeURIComponent(courseId)}/${encodeURIComponent(examId)}`),
   current: (id: number) => call<Current>("GET", `/api/sessions/${id}/current`),
-  answer: (id: number, body: { questionId: string; response: string; confidence: "sure" | "unsure"; responseMs: number }) =>
+  reveal: (id: number, questionId: string) => call<Reveal>("GET", `/api/sessions/${id}/reveal?questionId=${encodeURIComponent(questionId)}`),
+  exportTyped: (id: number) => call<{ count: number; markdown: string; file: string | null }>("POST", `/api/sessions/${id}/export`),
+  answer: (
+    id: number,
+    body: { questionId: string; response: string | { text: string; selfGrade: SelfGrade; keyPointsHit: number[] }; confidence?: "sure" | "unsure"; responseMs: number },
+  ) =>
     call<AnswerResult>("POST", `/api/sessions/${id}/answer`, body),
   review: (id: number, at: { before?: number; after?: number }) =>
     call<Review>(

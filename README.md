@@ -16,7 +16,11 @@ Course files under `courses/` are loaded each time the server starts. After addi
 ```bash
 npm run validate -- psych-257   # check a course's files (schema, references, quality warnings)
 npm run import -- psych-257     # load into data/tester.db without starting the server
+npm run report -- psych-257     # bank + study report for planning a top-up (--exam, --unit, --since)
+npm run export -- 12            # typed answers from session 12 as Markdown (no number: latest)
 ```
+
+To add a lecture, top up, or fix flagged questions, ask Claude in this folder; the `tested-question-bank` skill in `.claude/skills/` describes how.
 
 - `courses/<id>/course.json`: units (lectures, readings, …), exams, and each exam's `contentMix` and `supporting` settings
 - `courses/<id>/questions/*.json`: question batches written by Claude

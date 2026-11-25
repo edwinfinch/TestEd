@@ -2,16 +2,18 @@
 // Which concepts a session asks about comes from FSRS (server/scheduler.ts): one memory card per
 // concept, scheduled in days, with exam-date mode pulling reviews in before each exam.
 import { getFormat } from "../formats/index.ts";
-import type { Feedback, Presented } from "../formats/types.ts";
+import { parseRecallResponse } from "../formats/recall.ts";
+import type { Presented } from "../formats/types.ts";
 import type { Course, Exam, Source, Unit } from "../shared/schema.ts";
 import { isTestedIn } from "../shared/validate.ts";
 import { addDays, clock, examDay, startOfDay } from "./clock.ts";
 import { now, transaction, type DB } from "./db.ts";
 import { applyReview, loadReviewStates, recallAt, TARGET_RECALL } from "./scheduler.ts";
 
-export const SESSION_FORMATS = ["mcq"]; // formats a practice session can show (Phase 3 adds "recall")
+export const SESSION_FORMATS = ["mcq", "recall"]; // formats a session can show
 const MAX_RETESTS_PER_CONCEPT = 2;
 const RETEST_GAP: [number, number] = [3, 6];
+const ELABORATION_GAP: [number, number] = [2, 4];
 const AT_RISK_DAYS = 7; // within this many days of an exam, daily review tops up with concepts at risk by exam day
 const FINAL_WINDOW_DAYS = 4; // aim to have seen every concept before this many days out
 const MEMORISED_AFTER = 3; // every version of a concept seen this often → it needs new versions
@@ -23,7 +25,8 @@ export interface QueueItem {
   questionId: string;
   conceptId: string;
   unitId: string;
-  retest: boolean;
+  retest: boolean; // a "second look" after a multiple-choice miss
+  elaboration?: boolean; // a typed-recall prompt added after a miss or an unsure answer
   presented?: Presented;
   servedAt?: string;
 }
@@ -89,7 +92,7 @@ export interface Candidate {
   boost: boolean; // last review was a confident miss
   recallNow: number;
   recallAtExam: number;
-  questions: { id: string; angle: string | null; shown: number }[];
+  questions: { id: string; angle: string | null; shown: number; format: string }[];
   lastQuestion: string | null;
   lastAngle: string | null;
   tiebreak: number;
@@ -108,11 +111,11 @@ export function loadCandidates(db: DB, course: Course, exam: Exam, at: Date, onl
     .all(course.id, ...tested.map((u) => u.id)) as { id: string; name: string; unit_id: string }[];
   const questions = db
     .prepare(
-      `SELECT q.id, q.concept_id, q.angle,
+      `SELECT q.id, q.concept_id, q.angle, q.format,
          (SELECT COUNT(*) FROM attempts a WHERE a.course_id = q.course_id AND a.question_id = q.id) AS shown
        FROM questions q WHERE q.course_id = ? AND q.status = 'active' AND q.format IN (${fmtMarks})`,
     )
-    .all(course.id, ...SESSION_FORMATS) as { id: string; concept_id: string; angle: string | null; shown: number }[];
+    .all(course.id, ...SESSION_FORMATS) as { id: string; concept_id: string; angle: string | null; shown: number; format: string }[];
   const last = db
     .prepare(
       `SELECT a.concept_id, a.question_id, q.angle, f.first_at
@@ -125,14 +128,14 @@ export function loadCandidates(db: DB, course: Course, exam: Exam, at: Date, onl
   const qsBy = new Map<string, Candidate["questions"]>();
   for (const q of questions) {
     if (!qsBy.has(q.concept_id)) qsBy.set(q.concept_id, []);
-    qsBy.get(q.concept_id)!.push({ id: q.id, angle: q.angle, shown: Number(q.shown) });
+    qsBy.get(q.concept_id)!.push({ id: q.id, angle: q.angle, shown: Number(q.shown), format: q.format });
   }
   const states = loadReviewStates(db, course.id);
   const tomorrow = addDays(startOfDay(at), 1);
   const examAt = examDay(exam.date);
 
   return concepts
-    .filter((c) => qsBy.has(c.id))
+    .filter((c) => qsBy.get(c.id)?.some((q) => q.format === "mcq")) // multiple choice is the core format
     .map((c) => {
       const l = lastBy.get(c.id);
       const st = states.get(c.id);
@@ -162,8 +165,8 @@ const byNeed = (a: Candidate, b: Candidate) => Number(b.boost) - Number(a.boost)
 const byExamRisk = (a: Candidate, b: Candidate) => a.recallAtExam - b.recallAtExam || a.tiebreak - b.tiebreak;
 const byRandom = (a: Candidate, b: Candidate) => a.tiebreak - b.tiebreak;
 
-function chooseVersion(c: Candidate, used: Set<string>): string | null {
-  const options = c.questions.filter((q) => !used.has(q.id));
+function chooseVersion(c: Candidate, used: Set<string>, format = "mcq"): string | null {
+  const options = c.questions.filter((q) => q.format === format && !used.has(q.id));
   if (!options.length) return null;
   options.sort(
     (x, y) =>
@@ -272,7 +275,7 @@ export function createSession(db: DB, opts: CreateOptions) {
     items.push({ questionId: qid, conceptId: c.conceptId, unitId: c.unitId, retest: false });
     return true;
   };
-  const counts = { due: 0, new: 0, atRisk: 0, weak: 0, extra: 0, repeat: 0 };
+  const counts = { due: 0, new: 0, atRisk: 0, weak: 0, extra: 0, repeat: 0, recall: 0 };
   const stage = (label: keyof typeof counts, pool: Candidate[], cap = Infinity) => {
     const slots = Math.min(cap, size - items.length);
     if (slots > 0) counts[label] += fillByMix(pool.filter((c) => !picked.has(c.conceptId)), slots, shares, take);
@@ -325,6 +328,29 @@ export function createSession(db: DB, opts: CreateOptions) {
     }
   }
 
+  // Swap a share of the questions (default 20%) for typed recall on concepts you've already seen,
+  // so you explain ideas in your own words, not only recognise them. New material stays multiple choice.
+  if (kind !== "new") {
+    const share = course.defaults?.recallShare ?? 0.2;
+    const want = Math.round(Math.min(items.length, size) * share);
+    const swappable = items
+      .slice(0, size)
+      .map((it, i) => ({ it, i, c: picked.get(it.conceptId)! }))
+      .filter(({ c }) => c.seen && c.questions.some((q) => q.format === "recall" && !used.has(q.id)))
+      .sort(() => Math.random() - 0.5);
+    const swapped = new Set<string>();
+    for (const { it, c } of swappable) {
+      if (counts.recall >= want) break;
+      if (swapped.has(c.conceptId)) continue; // at most one typed question per concept
+      const rid = chooseVersion(c, used, "recall");
+      if (!rid) continue;
+      used.add(rid);
+      it.questionId = rid;
+      swapped.add(c.conceptId);
+      counts.recall++;
+    }
+  }
+
   const queue = interleave(items.slice(0, size));
   const parts = [
     counts.due && `${counts.due} due for review`,
@@ -334,6 +360,7 @@ export function createSession(db: DB, opts: CreateOptions) {
     counts.extra && `${counts.extra} extra practice`,
     counts.repeat && `${counts.repeat} other versions`,
   ].filter(Boolean);
+  if (counts.recall) parts.push(`${counts.recall} typed`);
   const note =
     `This session: ${parts.join(" · ")}.` +
     (queue.length < size ? ` Only ${queue.length} questions are available, so it's shorter than ${size}.` : "");
@@ -389,6 +416,7 @@ export function currentItem(db: DB, sessionId: number) {
     position: row.position + 1,
     total: queue.length,
     retest: item.retest,
+    elaboration: !!item.elaboration,
     questionId: item.questionId,
     presented: item.presented!,
   };
@@ -396,13 +424,34 @@ export function currentItem(db: DB, sessionId: number) {
 
 export interface AnswerInput {
   questionId: string;
-  response: string;
-  confidence: "sure" | "unsure";
+  /** mcq: the chosen option ID · recall: { text, selfGrade, keyPointsHit } */
+  response: unknown;
+  confidence?: "sure" | "unsure" | null;
   responseMs?: number;
 }
 
+/** For the current typed-recall item: the model answer and key points, shown once you've written yours. */
+export function revealRecall(db: DB, sessionId: number, questionId: string) {
+  const { row, queue } = loadSession(db, sessionId);
+  const item = queue[row.position];
+  if (!item || item.questionId !== questionId) throw new UserError("That question isn't the current one.");
+  const { q } = loadQuestion(db, row.course_id, item.questionId);
+  if (q.format !== "recall") throw new UserError("Not a typed-recall question.");
+  return {
+    modelAnswer: q.modelAnswer as string,
+    keyPoints: q.keyPoints as string[],
+    concept: conceptInfo(db, row.course_id, item.conceptId),
+    sources: formatSources(db, row.course_id, q.sources),
+  };
+}
+
+function versionsOf(db: DB, courseId: string, conceptId: string, format: string): string[] {
+  return (db
+    .prepare("SELECT id FROM questions WHERE course_id = ? AND concept_id = ? AND status = 'active' AND format = ?")
+    .all(courseId, conceptId, format) as { id: string }[]).map((r) => r.id);
+}
+
 export function answer(db: DB, sessionId: number, input: AnswerInput) {
-  if (input.confidence !== "sure" && input.confidence !== "unsure") throw new UserError("Choose Sure or Unsure first.");
   return transaction(db, () => {
     const { row, queue } = loadSession(db, sessionId);
     if (row.ended_at) throw new UserError("This session has ended.");
@@ -410,51 +459,80 @@ export function answer(db: DB, sessionId: number, input: AnswerInput) {
     if (!item || item.questionId !== input.questionId || !item.presented)
       throw new UserError("That question isn't the current one (it may already be answered).");
     const { q, format } = loadQuestion(db, row.course_id, item.questionId);
-    if (!item.presented.options.some((o) => o.id === input.response)) throw new UserError("Unknown option.");
-    const fb: Feedback = format.feedback(q, item.presented, input.response);
+    const isRecall = q.format === "recall";
+    let confidence: "sure" | "unsure" | null = null;
+    if (isRecall) {
+      try {
+        parseRecallResponse(input.response);
+      } catch (e) {
+        throw new UserError((e as Error).message);
+      }
+    } else {
+      if (input.confidence !== "sure" && input.confidence !== "unsure") throw new UserError("Choose Sure or Unsure first.");
+      confidence = input.confidence;
+      if (!item.presented.options.some((o) => o.id === input.response)) throw new UserError("Unknown option.");
+    }
+    const fb = format.feedback(q, item.presented, input.response);
+    const selfGrade = fb.format === "recall" ? fb.selfGrade : null;
     const answeredAt = clock();
+    const practiceOnly = item.retest || !!item.elaboration;
 
     const res = db
       .prepare(
-        `INSERT INTO attempts (session_id, course_id, question_id, concept_id, format, is_retest, presented_json,
-           response_json, correct, confidence, response_ms, answered_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO attempts (session_id, course_id, question_id, concept_id, format, is_retest, purpose, presented_json,
+           response_json, correct, self_grade, confidence, response_ms, answered_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(sessionId, row.course_id, item.questionId, item.conceptId, q.format, item.retest ? 1 : 0,
-        JSON.stringify(item.presented), JSON.stringify(input.response), fb.correct ? 1 : 0, input.confidence,
+      .run(sessionId, row.course_id, item.questionId, item.conceptId, q.format, practiceOnly ? 1 : 0,
+        item.elaboration ? "elaboration" : null, JSON.stringify(item.presented),
+        JSON.stringify(isRecall ? parseRecallResponse(input.response) : input.response), fb.correct ? 1 : 0, selfGrade, confidence,
         input.responseMs != null ? Math.round(input.responseMs) : null, answeredAt.toISOString());
 
-    // The first answer to a concept in a session is its review for spaced repetition; second looks
-    // and repeat versions in the same session are practice and don't move the schedule.
+    // The first answer to a concept in a session is its review for spaced repetition; second looks,
+    // elaboration prompts and repeat versions in the same session are practice and don't move the schedule.
     const attemptId = Number(res.lastInsertRowid);
-    if (!item.retest) {
+    if (!practiceOnly) {
       const already = db
         .prepare("SELECT 1 FROM attempts WHERE session_id = ? AND concept_id = ? AND rating IS NOT NULL")
         .get(sessionId, item.conceptId);
       if (!already) {
-        const { grade } = applyReview(db, loadCourse(db, row.course_id), item.conceptId, item.unitId, fb.correct, input.confidence, answeredAt);
+        const { grade } = applyReview(db, loadCourse(db, row.course_id), item.conceptId, item.unitId, fb.correct, confidence, answeredAt, selfGrade);
         db.prepare("UPDATE attempts SET rating = ? WHERE id = ?").run(grade, attemptId);
       }
     }
 
-    // A miss brings the concept back a few questions later, in a different version if there is one.
+    const used = new Set(queue.map((i) => i.questionId));
+    // A multiple-choice miss brings the concept back a few questions later, in a different version if there is one.
     let retestQueued = false;
-    if (!fb.correct && queue.filter((i) => i.conceptId === item.conceptId && i.retest).length < MAX_RETESTS_PER_CONCEPT) {
-      const used = new Set(queue.map((i) => i.questionId));
-      const versions = (db
-        .prepare(`SELECT id FROM questions WHERE course_id = ? AND concept_id = ? AND status = 'active' AND format IN (${SESSION_FORMATS.map(() => "?").join(",")})`)
-        .all(row.course_id, item.conceptId, ...SESSION_FORMATS) as { id: string }[]).map((r) => r.id);
+    if (!isRecall && !fb.correct && queue.filter((i) => i.conceptId === item.conceptId && i.retest).length < MAX_RETESTS_PER_CONCEPT) {
+      const versions = versionsOf(db, row.course_id, item.conceptId, "mcq");
       const pick = versions.find((v) => !used.has(v)) ?? versions.find((v) => v !== item.questionId) ?? item.questionId;
       const at = Math.min(queue.length, row.position + 1 + randInt(...RETEST_GAP));
       queue.splice(at, 0, { questionId: pick, conceptId: item.conceptId, unitId: item.unitId, retest: true });
+      used.add(pick);
       retestQueued = true;
+    }
+
+    // A miss or an unsure answer also earns an elaboration prompt on the same concept: explain it in
+    // your own words a little later, while it's still fresh but no longer on screen.
+    let elaborationQueued = false;
+    const elaborations = queue.filter((i) => i.elaboration).length;
+    const cap = Math.max(2, Math.ceil(queue.filter((i) => !i.retest && !i.elaboration).length / 5));
+    if (!isRecall && !item.elaboration && (!fb.correct || confidence === "unsure") && elaborations < cap) {
+      const pick = versionsOf(db, row.course_id, item.conceptId, "recall").find((v) => !used.has(v));
+      if (pick) {
+        const at = Math.min(queue.length, row.position + 1 + randInt(...ELABORATION_GAP));
+        queue.splice(at, 0, { questionId: pick, conceptId: item.conceptId, unitId: item.unitId, retest: false, elaboration: true });
+        elaborationQueued = true;
+      }
     }
     db.prepare("UPDATE sessions SET queue_json = ?, position = ? WHERE id = ?").run(JSON.stringify(queue), row.position + 1, sessionId);
 
     return {
       attemptId,
-      confidence: input.confidence,
+      confidence,
       retestQueued,
+      elaborationQueued,
       concept: conceptInfo(db, row.course_id, item.conceptId),
       sources: formatSources(db, row.course_id, q.sources),
       ...fb,
@@ -509,15 +587,17 @@ export function reviewAttempt(db: DB, sessionId: number, opts: { before?: number
     questionId: row.question_id as string,
     courseId: row.course_id as string,
     position: count("SELECT COUNT(*) AS n FROM attempts WHERE session_id = ? AND id <= ?"),
-    retest: !!row.is_retest,
+    retest: !!row.is_retest && row.purpose !== "elaboration",
+    elaboration: row.purpose === "elaboration",
     presented,
-    choice: String(response),
-    confidence: row.confidence as "sure" | "unsure",
+    choice: typeof response === "string" ? response : "",
+    confidence: row.confidence as "sure" | "unsure" | null,
     hasEarlier: count("SELECT COUNT(*) AS n FROM attempts WHERE session_id = ? AND id < ?") > 0,
     result: {
       attemptId: Number(row.id),
-      confidence: row.confidence as "sure" | "unsure",
+      confidence: row.confidence as "sure" | "unsure" | null,
       retestQueued: false,
+      elaborationQueued: false,
       concept: conceptInfo(db, row.course_id, row.concept_id),
       sources: formatSources(db, row.course_id, q.sources),
       ...fb,
@@ -541,20 +621,22 @@ export function summary(db: DB, sessionId: number) {
        WHERE a.session_id = ? ORDER BY a.id`,
     )
     .all(sessionId) as any[];
-  const first = attempts.filter((a) => !a.is_retest);
-  const retests = attempts.filter((a) => a.is_retest);
+  // The score is multiple choice on the first try, like the real exam. Typed answers are reported separately.
+  const first = attempts.filter((a) => !a.is_retest && a.format === "mcq");
+  const retests = attempts.filter((a) => a.is_retest && a.purpose !== "elaboration");
+  const typed = attempts.filter((a) => a.format === "recall");
   const pct = (xs: any[]) => (xs.length ? xs.filter((a) => a.correct).length / xs.length : null);
 
   const prev = db
     .prepare(
-      `SELECT s.id, SUM(a.correct) AS right, COUNT(*) AS n FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0
+      `SELECT s.id, SUM(a.correct) AS right, COUNT(*) AS n FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0 AND a.format = 'mcq'
        WHERE s.course_id = ? AND s.exam_id = ? AND s.id < ? GROUP BY s.id ORDER BY s.id DESC LIMIT 1`,
     )
     .get(row.course_id, row.exam_id, sessionId) as { right: number; n: number } | undefined;
 
   const missed = new Map<string, { conceptId: string; name: string; unit: string; misses: number; confidentMiss: boolean; recovered: boolean | null }>();
   for (const a of attempts) {
-    if (a.correct) continue;
+    if (a.correct || a.self_grade === "partial") continue;
     const m = missed.get(a.concept_id) ?? { conceptId: a.concept_id, name: a.concept_name, unit: unitLabel(a), misses: 0, confidentMiss: false, recovered: null };
     m.misses++;
     if (a.confidence === "sure") m.confidentMiss = true;
@@ -591,6 +673,12 @@ export function summary(db: DB, sessionId: number) {
     previousPct: prev && prev.n ? prev.right / prev.n : null,
     durationMs: new Date(lastAt).getTime() - new Date(row.started_at).getTime(),
     sureAccuracy: { correct: sure.filter((a) => a.correct).length, total: sure.length },
+    typed: {
+      total: typed.length,
+      gotIt: typed.filter((a) => a.self_grade === "got_it").length,
+      partial: typed.filter((a) => a.self_grade === "partial").length,
+      missed: typed.filter((a) => a.self_grade === "missed").length,
+    },
     missed: missedList,
     shaky,
     focus: missedList.slice(0, 3).map((m) => m.name),
@@ -640,7 +728,7 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
         const recent = (db
           .prepare(
             `SELECT s.id, MAX(a.answered_at) AS at, SUM(a.correct) AS correct, COUNT(*) AS total
-             FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0
+             FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0 AND a.format = 'mcq'
              WHERE s.course_id = ? AND s.exam_id = ? GROUP BY s.id ORDER BY s.id DESC LIMIT 2`,
           )
           .all(id, exam.id) as { id: number; at: string; correct: number; total: number }[]).map((r) => ({
@@ -698,7 +786,7 @@ export function examProgress(db: DB, course: Course, exam: Exam, at = clock(), d
     recallNow: mean(seen.map((c) => c.recallNow)),
     // "based on seeded content" until every tested unit is released and seeded
     complete: examUnits.every((u) => (u.status ?? "complete") === "complete" && cands.some((c) => c.unitId === u.id)),
-    needsNewVersions: cands.filter((c) => c.questions.every((q) => q.shown >= MEMORISED_AFTER)).length,
+    needsNewVersions: cands.filter((c) => c.questions.filter((q) => q.format === "mcq").every((q) => q.shown >= MEMORISED_AFTER)).length,
   };
   if (!detail) return { ...summary, units: [], weakest: [], memorised: [] };
   return {
@@ -725,7 +813,7 @@ export function examProgress(db: DB, course: Course, exam: Exam, at = clock(), d
       .slice(0, 8)
       .map((c) => ({ conceptId: c.conceptId, name: c.name, unitId: c.unitId, recallAtExam: c.recallAtExam, boost: c.boost, due: c.due })),
     memorised: cands
-      .filter((c) => c.questions.every((q) => q.shown >= MEMORISED_AFTER))
+      .filter((c) => c.questions.filter((q) => q.format === "mcq").every((q) => q.shown >= MEMORISED_AFTER))
       .map((c) => ({ conceptId: c.conceptId, name: c.name })),
   };
 }

@@ -135,6 +135,7 @@ test("import, session mix, retest, summary, re-import, flags", () => {
   if (cur.done) return;
   const res = answer(db, s.sessionId, { questionId: cur.questionId, response: "a", confidence: "sure" });
   assert.equal(res.correct, false);
+  if (res.format === "recall") throw new Error("expected multiple choice");
   assert.equal(res.chosenWhy, "Not alpha.");
   assert.ok(res.retestQueued);
   const q2 = JSON.parse((db.prepare("SELECT queue_json FROM sessions WHERE id = ?").get(s.sessionId) as any).queue_json);

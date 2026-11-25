@@ -7,7 +7,8 @@ import { Hono } from "hono";
 import { openDb, ROOT } from "./db.ts";
 import { changedSources, importAll, type ImportResult } from "./importer.ts";
 import { ensureReviewState } from "./scheduler.ts";
-import { answer, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
+import { exportTypedAnswers } from "./report.ts";
+import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
 const db = openDb(process.env.TESTER_DB);
@@ -70,12 +71,16 @@ app.post("/api/sessions/:id/answer", async (c) => {
   return c.json(
     answer(db, id(c.req.param("id")), {
       questionId: String(body.questionId),
-      response: String(body.response),
-      confidence: body.confidence,
+      response: typeof body.response === "string" ? body.response : body.response,
+      confidence: body.confidence ?? null,
       responseMs: typeof body.responseMs === "number" ? body.responseMs : undefined,
     }),
   );
 });
+
+app.get("/api/sessions/:id/reveal", (c) => c.json(revealRecall(db, id(c.req.param("id")), String(c.req.query("questionId") ?? ""))));
+
+app.post("/api/sessions/:id/export", (c) => c.json(exportTypedAnswers(db, id(c.req.param("id")))));
 
 app.get("/api/sessions/:id/review", (c) => {
   const num = (k: string) => {

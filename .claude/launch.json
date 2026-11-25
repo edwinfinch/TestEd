@@ -1,9 +1,25 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "tested", "runtimeExecutable": "npm", "runtimeArgs": ["start"], "port": 4317 },
-    { "name": "tested-scratch", "runtimeExecutable": "/usr/bin/env",
-      "runtimeArgs": ["TESTER_DB=/private/tmp/claude-501/-Users-edwin-Documents-Waterloo-Tester/85533971-dea0-46d5-8004-e3834fb0ca38/scratchpad/scratch.db", "PORT=4318", "npm", "start"],
-      "port": 4318 }
+    {
+      "name": "tested",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "start"
+      ],
+      "port": 4317
+    },
+    {
+      "name": "tested-scratch",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "TESTER_DB=/private/tmp/claude-501/-Users-edwin-Documents-Waterloo-Tester/85533971-dea0-46d5-8004-e3834fb0ca38/scratchpad/scratch.db",
+        "TESTED_EXPORTS=/private/tmp/claude-501/-Users-edwin-Documents-Waterloo-Tester/85533971-dea0-46d5-8004-e3834fb0ca38/scratchpad/exports",
+        "PORT=4318",
+        "npm",
+        "start"
+      ],
+      "port": 4318
+    }
   ]
 }
