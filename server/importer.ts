@@ -133,7 +133,9 @@ export function importCourse(db: DB, dir: string): ImportResult {
 
     // ---- seedings & imports ----
     const insSeeding = db.prepare(
-      `INSERT OR IGNORE INTO seedings (course_id, unit_id, batch, source_hash, coverage, seeded_at) VALUES (?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO seedings (course_id, unit_id, batch, source_hash, coverage, detail_json, seeded_at) VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (course_id, unit_id, batch) DO UPDATE SET coverage = excluded.coverage, detail_json = excluded.detail_json
+       WHERE coverage IS NOT excluded.coverage OR detail_json IS NOT excluded.detail_json`,
     );
     const upImport = db.prepare(
       `INSERT INTO imports (course_id, batch, file, question_count, imported_at) VALUES (?, ?, ?, ?, ?)
@@ -144,7 +146,8 @@ export function importCourse(db: DB, dir: string): ImportResult {
         const unit = course.units.find((u) => u.id === s.unit)!;
         const src = unitSourcePath(course, unit);
         const hash = src && fs.existsSync(src) ? sha(fs.readFileSync(src)) : null;
-        changes.seedingsRecorded += Number(insSeeding.run(course.id, s.unit, b.batch, hash, s.coverage, t).changes);
+        const detail = s.parts || s.skipped ? JSON.stringify({ parts: s.parts, skipped: s.skipped }) : null;
+        changes.seedingsRecorded += Number(insSeeding.run(course.id, s.unit, b.batch, hash, s.coverage, detail, t).changes);
       }
       upImport.run(course.id, b.batch, file, b.questions?.length ?? 0, t);
     }

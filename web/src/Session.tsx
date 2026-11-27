@@ -3,6 +3,7 @@ import { api, type AnswerResult, type McqResult, type RecallResult, type Reveal,
 import type { Item } from "./api.ts";
 import { go } from "./App.tsx";
 import { md } from "./md.ts";
+import { MyHooks } from "./MyHooks.tsx";
 
 const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
 const FLAG_REASONS: [string, string][] = [
@@ -53,6 +54,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
   const [recallText, setRecallText] = useState("");
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const [hits, setHits] = useState<number[]>([]);
+  const [crossed, setCrossed] = useState<string[]>([]);
   const shownAt = useRef(performance.now());
 
   const loadNext = useCallback(
@@ -73,6 +75,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         setRecallText("");
         setReveal(null);
         setHits([]);
+        setCrossed([]);
         shownAt.current = performance.now();
         window.scrollTo({ top: 0 });
       } catch (e) {
@@ -144,6 +147,16 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
     [item, reveal, result, busy, sessionId, recallText, hits],
   );
 
+  // Choosing a crossed-out option brings it back; crossing out the chosen one clears the choice.
+  const choose = (id: string) => {
+    setChoice(id);
+    setCrossed((c) => c.filter((x) => x !== id));
+  };
+  const toggleCross = (id: string) => {
+    setCrossed((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]));
+    setChoice((ch) => (ch === id ? null : ch));
+  };
+
   const flash = (msg: string) => {
     setToast(msg);
     window.setTimeout(() => setToast((t) => (t === msg ? null : t)), 1800);
@@ -206,7 +219,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         return;
       }
       if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const enter = e.key === "Enter" && !t.closest(".linkish, .flag-form");
+      const enter = e.key === "Enter" && !t.closest(".linkish, .flag-form, .my-hooks");
       if (s.review) {
         if (enter) {
           e.preventDefault();
@@ -234,11 +247,21 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
       if (s.result) return;
       const k = e.key.toLowerCase();
       const opts = s.item.presented.options;
+      if (e.shiftKey) {
+        // Shift + number or letter crosses an option out (or back in). e.code, since Shift+1 types "!".
+        const m = e.code.match(/^(?:Digit([1-6])|Key([A-F]))$/);
+        const o = m && (m[1] ? opts[Number(m[1]) - 1] : opts.find((x) => x.letter === m[2]));
+        if (o) {
+          e.preventDefault();
+          toggleCross(o.id);
+        }
+        return;
+      }
       if (k === "q") setConfidence("sure");
       else if (k === "w") setConfidence("unsure");
       else {
         const o = /^[1-6]$/.test(k) ? opts[Number(k) - 1] : opts.find((x) => x.letter.toLowerCase() === k);
-        if (o) setChoice(o.id);
+        if (o) choose(o.id);
       }
     };
     window.addEventListener("keydown", onKey);
@@ -327,7 +350,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
 
       {p.format === "recall" ? (
         <>
-          <RecallCard presented={p} elaboration={item.elaboration} text={recallText} onText={setRecallText} locked={!!reveal} onReveal={doReveal} />
+          <RecallCard presented={p} elaboration={item.elaboration} keyPointCount={item.keyPointCount} text={recallText} onText={setRecallText} locked={!!reveal} onReveal={doReveal} />
           {reveal && (
             <RecallPanel
               modelAnswer={reveal.modelAnswer}
@@ -347,7 +370,15 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
           )}
         </>
       ) : (
-      <QuestionCard presented={p} retest={item.retest} choice={choice} result={result as McqResult | null} onChoose={result ? undefined : setChoice}>
+      <QuestionCard
+        presented={p}
+        retest={item.retest}
+        choice={choice}
+        result={result as McqResult | null}
+        onChoose={result ? undefined : choose}
+        crossed={crossed}
+        onCross={result ? undefined : toggleCross}
+      >
         {!result && (
           <div className="answer-bar">
             <div className="confidence" role="radiogroup" aria-label="How sure are you?">
@@ -388,18 +419,20 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
               : `Write your answer, then ${isMac ? "⌘" : "Ctrl+"}Enter to compare it with the model answer`
           : result
             ? `Enter for next · ${UNDO} to look back at the previous question`
-            : `1–${p.options.length} or A–${p.options.at(-1)!.letter} to choose · Q sure · W unsure · Enter to check · ${UNDO} previous question`}
+            : `1–${p.options.length} or A–${p.options.at(-1)!.letter} to choose · Shift+key or right-click to cross out · Q sure · W unsure · Enter to check · ${UNDO} previous question`}
       </p>
     </div>
   );
 }
 
-function QuestionCard({
+export function QuestionCard({
   presented: p,
   retest,
   choice,
   result,
   onChoose,
+  crossed = [],
+  onCross,
   children,
 }: {
   presented: Presented;
@@ -407,6 +440,8 @@ function QuestionCard({
   choice: string | null;
   result: AnyResult | null;
   onChoose?: (id: string) => void;
+  crossed?: string[];
+  onCross?: (id: string) => void;
   children?: React.ReactNode;
 }) {
   const optionState = (id: string) => {
@@ -419,7 +454,6 @@ function QuestionCard({
     <article className="card question">
       <div className="badges">
         {retest && <span className="tag tag-retest">Second look</span>}
-        {p.polarity === "not" && <span className="tag tag-neutral">NOT question</span>}
       </div>
       <p className="stem" dangerouslySetInnerHTML={md(p.stem)} />
       {p.statements && (
@@ -431,23 +465,7 @@ function QuestionCard({
           ))}
         </ol>
       )}
-      <div className="options" role="radiogroup">
-        {p.options.map((o) => (
-          <button
-            key={o.id}
-            role="radio"
-            aria-checked={choice === o.id}
-            className={`option ${optionState(o.id)}`}
-            disabled={!onChoose}
-            onClick={() => onChoose?.(o.id)}
-          >
-            <span className="letter">{o.letter}</span>
-            <span className="option-text" dangerouslySetInnerHTML={md(o.text)} />
-            {result && !isRecall(result) && o.id === result.correctOptionId && <span className="mark">✓</span>}
-            {result && !isRecall(result) && !result.correct && o.id === result.chosenOptionId && <span className="mark">✗</span>}
-          </button>
-        ))}
-      </div>
+      <OptionList options={p.options} choice={choice} stateOf={optionState} onChoose={onChoose} crossed={crossed} onCross={onCross} result={result} />
       {children}
     </article>
   );
@@ -500,6 +518,7 @@ function FeedbackPanel({
           <p dangerouslySetInnerHTML={md(result.hook)} />
         </div>
       )}
+      <MyHooks courseId={courseId} questionId={questionId} />
       {result.retestQueued && <p className="muted small">This concept will come back in a few questions, worded differently.</p>}
       {result.elaborationQueued && <p className="muted small">In a couple of questions you'll explain this in your own words.</p>}
 
@@ -603,6 +622,7 @@ function FlagButton({ courseId, questionId, attemptId }: { courseId: string; que
 function RecallCard({
   presented: p,
   elaboration,
+  keyPointCount = 0,
   text,
   onText,
   locked,
@@ -610,6 +630,7 @@ function RecallCard({
 }: {
   presented: Presented;
   elaboration?: boolean;
+  keyPointCount?: number;
   text: string;
   onText?: (t: string) => void;
   locked: boolean;
@@ -628,6 +649,16 @@ function RecallCard({
         {angle && ANGLE_LABEL[angle] && <span className="tag tag-neutral">{ANGLE_LABEL[angle]}</span>}
       </div>
       <p className="stem" dangerouslySetInnerHTML={md(p.stem)} />
+      {!locked && keyPointCount > 0 && (
+        <p className="keypoint-count muted small" aria-label={`The model answer has ${keyPointCount} key points`}>
+          <span className="boxes" aria-hidden>
+            {Array.from({ length: keyPointCount }, (_, i) => (
+              <span key={i} className="box" />
+            ))}
+          </span>
+          {keyPointCount} key points to hit
+        </p>
+      )}
       {locked ? (
         <div className="your-answer">
           <h3>Your answer</h3>
@@ -638,7 +669,7 @@ function RecallCard({
           <textarea
             ref={ref}
             className="recall-input"
-            rows={5}
+            rows={9}
             placeholder="Write it in your own words, as if explaining to a classmate…"
             value={text}
             onChange={(e) => onText?.(e.target.value)}
@@ -650,8 +681,11 @@ function RecallCard({
             }}
           />
           <div className="answer-bar">
-            <span className="muted small">{text.trim() ? "" : "Even a rough attempt helps: retrieving is what builds memory."}</span>
-            <button className="primary" onClick={onReveal}>
+            {/* Hidden rather than removed once you type, so the button never moves. */}
+            <span className="muted small" style={{ visibility: text.trim() ? "hidden" : "visible" }}>
+              Even a rough attempt helps: retrieving is what builds memory.
+            </span>
+            <button className="primary push-right" onClick={onReveal}>
               Compare with model answer <kbd>{isMac ? "⌘↵" : "Ctrl↵"}</kbd>
             </button>
           </div>
@@ -736,6 +770,7 @@ function RecallPanel({
                   : "Now that you've seen the model answer, try saying it back to yourself once before moving on."}
             </p>
           </div>
+          <MyHooks courseId={courseId} questionId={questionId} />
           <details className="more">
             <summary>More detail</summary>
             <div className="fb-block">
@@ -772,5 +807,65 @@ function RecallPanel({
         </>
       )}
     </section>
+  );
+}
+
+/** Answer options. Right-click or the ✕ button crosses an option out (exam-paper style); it can still be chosen. */
+export function OptionList({
+  options,
+  choice,
+  stateOf,
+  onChoose,
+  crossed,
+  onCross,
+  result,
+}: {
+  options: Presented["options"];
+  choice: string | null;
+  stateOf: (id: string) => string;
+  onChoose?: (id: string) => void;
+  crossed: string[];
+  onCross?: (id: string) => void;
+  result: AnyResult | null;
+}) {
+  return (
+    <div className="options" role="radiogroup">
+      {options.map((o) => {
+        const isCrossed = crossed.includes(o.id);
+        return (
+          <div key={o.id} className="option-row">
+            <button
+              role="radio"
+              aria-checked={choice === o.id}
+              className={`option ${stateOf(o.id)} ${isCrossed ? "crossed" : ""}`}
+              disabled={!onChoose}
+              onClick={() => onChoose?.(o.id)}
+              onContextMenu={(e) => {
+                if (!onCross) return;
+                e.preventDefault();
+                onCross(o.id);
+              }}
+            >
+              <span className="letter">{o.letter}</span>
+              <span className="option-text" dangerouslySetInnerHTML={md(o.text)} />
+              {result && !isRecall(result) && o.id === result.correctOptionId && <span className="mark">✓</span>}
+              {result && !isRecall(result) && !result.correct && o.id === result.chosenOptionId && <span className="mark">✗</span>}
+            </button>
+            {onCross && (
+              <button
+                className={`strike ${isCrossed ? "on" : ""}`}
+                aria-pressed={isCrossed}
+                aria-label={`${isCrossed ? "Restore" : "Cross out"} option ${o.letter}`}
+                title={`${isCrossed ? "Restore" : "Cross out"} ${o.letter} (Shift+${o.letter})`}
+                onClick={() => onCross(o.id)}
+                tabIndex={-1}
+              >
+                {isCrossed ? "↺" : "✕"}
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
   );
 }

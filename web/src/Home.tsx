@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type CourseInfo, type ExamInfo, type Overview } from "./api.ts";
 import { go } from "./App.tsx";
+import { storeKey as mockStoreKey } from "./Mock.tsx";
 
 const SIZES = [10, 20, 30, 40];
 type Kind = "daily" | "focused" | "new";
@@ -10,6 +11,11 @@ const KINDS: { id: Kind; label: string; hint: string }[] = [
   { id: "new", label: "New material", hint: "Only concepts you haven't seen yet, from chosen lectures." },
 ];
 export const pctText = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
+/** 0 → "0m", 4_500_000 → "1h 15m". */
+export const durationText = (ms: number) => {
+  const m = Math.round(ms / 60_000);
+  return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
+};
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function coverageLines(exam: ExamInfo): string[] {
@@ -48,6 +54,37 @@ export function Home() {
   const [showUnits, setShowUnits] = useState(false);
   const [kind, setKind] = useState<Kind>("daily");
   const [chosenUnits, setChosenUnits] = useState<string[]>([]);
+  const [mockSize, setMockSize] = useState("50");
+
+  const startMock = async () => {
+    if (!exam) return;
+    if (exam.openMockId) return go(`/mock/${exam.openMockId}`);
+    if (!mockSizeOk) return;
+    setBusy(true);
+    try {
+      const r = await api.startMock(course!.id, exam.id, Number(mockSize));
+      go(`/mock/${r.sessionId}`);
+    } catch (e) {
+      setError((e as Error).message);
+      setBusy(false);
+    }
+  };
+
+  const discardMock = async () => {
+    const id = exam?.openMockId;
+    if (!id || !confirm("Discard your unfinished mock exam? Its answers are thrown away and nothing is recorded.")) return;
+    try {
+      await api.discardMock(id);
+      try {
+        localStorage.removeItem(mockStoreKey(id));
+      } catch {
+        /* ignore */
+      }
+      load();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
   const load = () =>
     api
@@ -82,6 +119,7 @@ export function Home() {
 
   const course: CourseInfo | undefined = data?.courses.find((c) => c.id === courseId);
   const exam = course?.exams.find((e) => e.id === examId);
+  const mockSizeOk = /^\d+$/.test(mockSize) && Number(mockSize) >= 1 && Number(mockSize) <= 200;
   const effectiveSize = custom ? Number(custom) : size;
   const sizeOk = Number.isInteger(effectiveSize) && effectiveSize >= 1 && effectiveSize <= 200;
   const importErrors = data?.import.results.filter((r) => !r.ok) ?? [];
@@ -276,6 +314,45 @@ export function Home() {
           <button className="primary big" disabled={busy || !exam || !sizeOk || !exam.testedQuestions} onClick={start}>
             Start {KINDS.find((k) => k.id === kind)!.label.toLowerCase()} · {sizeOk ? effectiveSize : "?"} questions
           </button>
+
+          {exam && exam.testedQuestions > 0 && (
+            <section className="section mock-cta">
+              <h2 className="label">Mock exam</h2>
+              <p className="muted small">
+                A full paper in the exam's mix, on one page, marked at the end. Take one the morning of the exam to see where you stand.
+                {exam.realExamSize && ` The real exam has ${exam.realExamSize} questions.`}
+                {exam.lastMock &&
+                  ` Last mock: ${pctText(exam.lastMock.pct)} on ${new Date(exam.lastMock.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}.`}
+              </p>
+              {exam.openMockId ? (
+                <div className="mock-row">
+                  <button className="secondary big" disabled={busy} onClick={startMock}>
+                    Resume mock exam
+                  </button>
+                  <button className="linkish small" onClick={discardMock}>
+                    Discard it
+                  </button>
+                </div>
+              ) : (
+                <div className="mock-row">
+                  <label className="muted small">
+                    Questions{" "}
+                    <input
+                      className={`chip-input ${mockSizeOk ? "on" : ""}`}
+                      inputMode="numeric"
+                      value={mockSize}
+                      onChange={(e) => setMockSize(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                      onKeyDown={(e) => e.key === "Enter" && startMock()}
+                      aria-label="Mock exam length"
+                    />
+                  </label>
+                  <button className="secondary big" disabled={busy || !mockSizeOk} onClick={startMock}>
+                    Start mock exam · {mockSizeOk ? Number(mockSize) : "?"} questions
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
         </>
       )}
 
@@ -327,6 +404,11 @@ function ExamStats({ exam }: { exam: ExamInfo }) {
       <span title="Predicted share of concepts you'd recall on exam day if you stopped studying now. Unseen concepts count as 0.">
         <strong>{pctText(p.examRecall)}</strong> exam-day recall{p.complete ? "" : "*"}
       </span>
+      {p.studyMs > 0 && (
+        <span title="Time spent in sessions for this exam, including reading feedback. Gaps over 5 minutes count as 5.">
+          <strong>{durationText(p.studyMs)}</strong> studied
+        </span>
+      )}
     </div>
   );
 }

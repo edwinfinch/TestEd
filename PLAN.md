@@ -134,7 +134,7 @@ Lecture slides and notes stay where they already are, for example `~/Documents/W
 }
 ```
 
-PSYCH 253 would use `"contentMix": { "lecture": 0.85, "reading": 0.15 }` with no `supporting`. Unit `status` is `planned` (expected but not released yet, so it has no source file), `partial` (some content released or seeded so far), or `complete`. See §4.3. Unit `kind` is open-ended, so future courses can add `textbook`, `lab`, `tutorial` and so on. See §5.1 for how the mix is applied.
+PSYCH 253 would use `"contentMix": { "lecture": 0.85, "reading": 0.15 }` with no `supporting`. A unit's `source` can also be a web page URL (e.g. a Noba module); then there's no file fingerprint to track changes. Unit `status` is `planned` (expected but not released yet, so it has no source file), `partial` (some content released or seeded so far), or `complete`. See §4.3. Unit `kind` is open-ended, so future courses can add `textbook`, `lab`, `tutorial` and so on. See §5.1 for how the mix is applied.
 
 **`courses/<id>/questions/<batch>.json`**
 ```json
@@ -330,7 +330,7 @@ Sessions are scoped to an **exam**, chosen at the start, so the right mix and un
 - **Daily review order:** due reviews (confident misses first, then lowest recall) → today's new-concept allowance → concepts at risk by exam day (within 7 days of the exam) → more new concepts if there's room → extra practice on the weakest seen concepts. The new allowance is the larger of `newConceptsPerDay` (8) and the pace needed to have seen everything 4 days before the exam. Every stage is split across content kinds by the exam's mix, including the extra versions used when there are fewer concepts than slots.
 - **Focused study:** chosen lectures (none = all): due → weakest → new. **New material:** unseen concepts only.
 - **Session note:** each session opens with what it contains, e.g. "This session: 6 due for review · 10 new · 4 extra practice."
-- **Progress page** (`#/progress/<course>/<exam>`): predicted exam-day recall (unseen concepts count as 0), due today and this week, unseen count, recall now and on exam day per lecture against the 90% line, weakest concepts ranked by exam-day recall, and concepts that need new versions (every version shown 3+ times). The home screen shows due today, unseen and exam-day recall on each exam card.
+- **Progress page** (`#/progress/<course>/<exam>`): predicted exam-day recall (unseen concepts count as 0; each tested kind is weighted by its share of the exam's mix, so 15% readings count for 15%), due today and this week, unseen count, recall now and on exam day per lecture against the 90% line, weakest concepts ranked by exam-day recall, and concepts that need new versions (every version shown 3+ times). The home screen shows due today, unseen and exam-day recall on each exam card.
 - **Simulating time:** `TESTED_NOW=2026-12-01T09:00 npm start` runs the app as if it were that moment. The tests use `setClock`.
 
 ---
@@ -477,6 +477,15 @@ As built:
 - Mock exams with results at the end and the list of questions to open one at a time
 - Keyboard-only flow, dark mode, and backup and restore for the database
 
+**v0.2 (built 2026-11-27, ahead of Test 3):**
+- Mock exam (`kind = 'mock'`): any length you type (default 50; 1–200), multiple choice only, split by `contentMix`, one least-seen version per concept (second versions only if the bank is short). An unfinished mock can be resumed or discarded (deleted; nothing was recorded). One scrollable page in a Times-style serif; answers kept in localStorage until handed in; optional countdown from `format.minutes`. Marked at the end with per-lecture scores, "not sure" calibration and the exam-day recall predicted at the start. Each concept's answer counts as its FSRS review (`attempts.purpose = 'mock'`). Mocks don't count as the home screen's "last session"; the last mock score is shown separately.
+- Coverage check on the progress page: for each available unit, the slides/pages (PDF page count) or sections (from `seeding.parts`) and how many questions cite each; gaps listed. `seeding.skipped` marks parts left out on purpose. `seedings.detail_json` (migration 4) stores both.
+- Your own memory hooks (`my_hooks`, migration 4): per concept (every version) or per question, shown in feedback and mock explanations.
+- Cross out options: right-click, the ✕ button, or Shift + number/letter.
+- Study time per exam: time to each answer within a session, gaps over 5 minutes counted as 5 (mock sittings up to 3 hours).
+- Typed recall shows its key-point count as empty boxes before you answer.
+- Course content (`courses/*`) is no longer tracked in Git.
+
 **Later, not planned yet:** more question formats, Claude grading typed answers through the API, hosting for phone use.
 
 ### Timeline for PSYCH 257 Test 3 (Dec 7, 2026; 14 days from Nov 23)
@@ -489,7 +498,7 @@ For the app to help with Test 3, the order of work is adjusted. Seeding moves ea
 4. **Seed L16 (ADHD) with Reading 2** when the lecture is released.
 5. The parts of Phase 3 that Test 3 can use: typed recall and export. The report script and formal skill come after Test 3 if time is short.
 
-Mock exams (Phase 4) wait until after Test 3 unless the other steps finish early. In the meantime, a 40-question "focused study" over all units is a reasonable stand-in.
+Mock exams were built early (v0.2): take one the morning of Test 3.
 
 ---
 

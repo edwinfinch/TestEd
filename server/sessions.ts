@@ -1,6 +1,7 @@
 // Session building, serving, answering and summaries.
 // Which concepts a session asks about comes from FSRS (server/scheduler.ts): one memory card per
 // concept, scheduled in days, with exam-date mode pulling reviews in before each exam.
+import { coverageFor } from "./coverage.ts";
 import { getFormat } from "../formats/index.ts";
 import { parseRecallResponse } from "../formats/recall.ts";
 import type { Presented } from "../formats/types.ts";
@@ -403,13 +404,15 @@ export function currentItem(db: DB, sessionId: number) {
   const { row, queue } = loadSession(db, sessionId);
   if (row.ended_at || row.position >= queue.length) return { done: true as const, sessionId };
   const item = queue[row.position];
+  const { q, format } = loadQuestion(db, row.course_id, item.questionId);
   if (!item.presented) {
-    const { q, format } = loadQuestion(db, row.course_id, item.questionId);
     item.presented = format.present(q, Math.random);
     item.servedAt = now();
     db.prepare("UPDATE sessions SET queue_json = ? WHERE id = ?").run(JSON.stringify(queue), sessionId);
   }
   return {
+    // Typed recall: how many key points the model answer has, shown up front as empty boxes.
+    keyPointCount: q.format === "recall" ? (q.keyPoints as string[]).length : 0,
     done: false as const,
     sessionId,
     courseId: row.course_id,
@@ -729,7 +732,7 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
           .prepare(
             `SELECT s.id, MAX(a.answered_at) AS at, SUM(a.correct) AS correct, COUNT(*) AS total
              FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0 AND a.format = 'mcq'
-             WHERE s.course_id = ? AND s.exam_id = ? GROUP BY s.id ORDER BY s.id DESC LIMIT 2`,
+             WHERE s.course_id = ? AND s.exam_id = ? AND s.kind != 'mock' GROUP BY s.id ORDER BY s.id DESC LIMIT 2`,
           )
           .all(id, exam.id) as { id: number; at: string; correct: number; total: number }[]).map((r) => ({
           sessionId: Number(r.id),
@@ -738,7 +741,18 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
           total: Number(r.total),
           pct: Number(r.correct) / Number(r.total),
         }));
+        const mocks = db
+          .prepare(
+            `SELECT s.id, s.ended_at, (SELECT SUM(correct) FROM attempts WHERE session_id = s.id) AS correct, s.size
+             FROM sessions s WHERE s.course_id = ? AND s.exam_id = ? AND s.kind = 'mock' ORDER BY s.id DESC`,
+          )
+          .all(id, exam.id) as { id: number; ended_at: string | null; correct: number | null; size: number }[];
+        const lastMock = mocks.find((m) => m.ended_at);
         return {
+          mockDefaultSize: MOCK_DEFAULT_SIZE,
+          realExamSize: exam.format?.questions ?? null,
+          openMockId: mocks[0] && !mocks[0].ended_at ? Number(mocks[0].id) : null,
+          lastMock: lastMock ? { sessionId: Number(lastMock.id), at: lastMock.ended_at!, pct: Number(lastMock.correct ?? 0) / Number(lastMock.size) } : null,
           lastSession: recent[0] ?? null,
           previousSession: recent[1] ?? null,
           id: exam.id,
@@ -767,6 +781,49 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
 // ---------- progress ----------
 
 /**
+ * Predicted exam-day recall weighted by the exam's content mix: each tested kind counts for its
+ * share of the exam (e.g. lectures 85%, readings 15%), however many concepts it has.
+ */
+function mixWeighted(exam: Exam, cands: Candidate[]): number | null {
+  const kinds = [...new Set(cands.map((c) => c.kind))];
+  const shares = kinds.map((k) => exam.contentMix[k] ?? 0);
+  const total = shares.reduce((a, b) => a + b, 0);
+  if (!cands.length) return null;
+  if (!total) return cands.reduce((a, c) => a + c.recallAtExam, 0) / cands.length;
+  return kinds.reduce((sum, k, i) => {
+    const cs = cands.filter((c) => c.kind === k);
+    return sum + (shares[i] / total) * (cs.reduce((a, c) => a + c.recallAtExam, 0) / cs.length);
+  }, 0);
+}
+
+const IDLE_CAP_MS = 5 * 60_000; // a gap longer than this between answers counts as 5 minutes (you stepped away)
+const MOCK_CAP_MS = 3 * 3_600_000;
+
+/**
+ * Time spent studying for an exam: within each session, the time from the start to the first answer
+ * and between consecutive answers (so reading feedback counts), with long idle gaps capped.
+ * Mock exams are answered all at once on submit, so their whole sitting counts, up to 3 hours.
+ */
+export function studyTime(db: DB, courseId: string, examId: string): number {
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.kind, s.started_at, a.answered_at FROM sessions s JOIN attempts a ON a.session_id = s.id
+       WHERE s.course_id = ? AND s.exam_id = ? ORDER BY s.id, a.answered_at`,
+    )
+    .all(courseId, examId) as { id: number; kind: string; started_at: string; answered_at: string }[];
+  let total = 0;
+  let last: { id: number; t: number } | null = null;
+  for (const r of rows) {
+    const t = Date.parse(r.answered_at);
+    const prev = last?.id === r.id ? last.t : Date.parse(r.started_at);
+    const cap = r.kind === "mock" ? MOCK_CAP_MS : IDLE_CAP_MS;
+    total += Math.min(cap, Math.max(0, t - prev));
+    last = { id: r.id, t };
+  }
+  return total;
+}
+
+/**
  * Where you stand for one exam: what's due, what's unseen, and how much you're predicted to recall
  * on exam day (FSRS retrievability at the exam date; unseen concepts count as 0).
  */
@@ -782,7 +839,8 @@ export function examProgress(db: DB, course: Course, exam: Exam, at = clock(), d
     unseen: cands.length - seen.length,
     dueNow: cands.filter((c) => c.due).length,
     dueWeek: cands.filter((c) => c.dueAt && c.dueAt < weekEnd).length,
-    examRecall: mean(cands.map((c) => c.recallAtExam)),
+    examRecall: mixWeighted(exam, cands),
+    studyMs: studyTime(db, course.id, exam.id),
     recallNow: mean(seen.map((c) => c.recallNow)),
     // "based on seeded content" until every tested unit is released and seeded
     complete: examUnits.every((u) => (u.status ?? "complete") === "complete" && cands.some((c) => c.unitId === u.id)),
@@ -822,5 +880,166 @@ export function progressFor(db: DB, courseId: string, examId: string) {
   const course = loadCourse(db, courseId);
   const exam = loadExam(course, examId);
   const at = clock();
-  return { courseId, courseName: course.name, examId, examName: exam.name, date: exam.date, daysLeft: daysUntil(exam, at), ...examProgress(db, course, exam, at) };
+  return {
+    courseId, courseName: course.name, examId, examName: exam.name, date: exam.date, daysLeft: daysUntil(exam, at),
+    ...examProgress(db, course, exam, at),
+    coverage: coverageFor(db, course, exam),
+  };
+}
+
+// ---------- mock exams ----------
+// A full-length paper in the exam's format and content mix, answered on one page and marked at the
+// end, like the real thing. Versions you've seen least are preferred, so it measures recall of the
+// idea rather than of the question. Your first answer to each concept counts as its review.
+
+export const MOCK_DEFAULT_SIZE = 50;
+
+export function createMock(db: DB, courseId: string, examId: string, size = MOCK_DEFAULT_SIZE) {
+  if (!Number.isInteger(size) || size < 1 || size > 200) throw new UserError("A mock exam must have between 1 and 200 questions.");
+  const course = loadCourse(db, courseId);
+  const exam = loadExam(course, examId);
+  const at = clock();
+  const all = loadCandidates(db, course, exam, at);
+  const cands = all.filter((c) => c.questions.some((q) => q.format === "mcq"));
+  if (!cands.length) throw new UserError("There are no questions for this exam's tested content yet.");
+  const shares = Object.fromEntries([...new Set(cands.map((c) => c.kind))].map((k) => [k, exam.contentMix[k] ?? 0]));
+  const pool = cands.slice().sort(byRandom);
+  const used = new Set<string>();
+  const items: QueueItem[] = [];
+  const add = (c: Candidate) => {
+    const qid = chooseVersion(c, used);
+    if (!qid) return false;
+    used.add(qid);
+    items.push({ questionId: qid, conceptId: c.conceptId, unitId: c.unitId, retest: false });
+    return true;
+  };
+  // Every concept once (by the mix), then second versions if the bank has fewer concepts than the paper.
+  for (let round = 0; round < 3 && items.length < size; round++) if (!fillByMix(pool, size - items.length, shares, add)) break;
+
+  const queue = interleave(items);
+  for (const it of queue) {
+    const { q, format } = loadQuestion(db, course.id, it.questionId);
+    it.presented = format.present(q, Math.random);
+  }
+  const predicted = mixWeighted(exam, all); // what the model predicted just before you sat it, for comparison
+  const res = db
+    .prepare(
+      `INSERT INTO sessions (course_id, exam_id, kind, size, settings_json, queue_json, position, started_at)
+       VALUES (?, ?, 'mock', ?, ?, ?, 0, ?)`,
+    )
+    .run(course.id, exam.id, queue.length, JSON.stringify({ requestedSize: size, kind: "mock", predictedExamRecall: predicted }), JSON.stringify(queue), now());
+  return { sessionId: Number(res.lastInsertRowid), size: queue.length };
+}
+
+function loadMock(db: DB, sessionId: number) {
+  const s = db.prepare("SELECT * FROM sessions WHERE id = ? AND kind = 'mock'").get(sessionId) as (SessionRow & { settings_json: string }) | undefined;
+  if (!s) throw new UserError(`Session ${sessionId} isn't a mock exam.`);
+  return { row: s, queue: JSON.parse(s.queue_json) as QueueItem[], settings: JSON.parse(s.settings_json) as { predictedExamRecall?: number | null } };
+}
+
+/** The paper (and, once submitted, the marked answers with explanations). */
+export function mockPaper(db: DB, sessionId: number) {
+  const { row, queue, settings } = loadMock(db, sessionId);
+  const course = loadCourse(db, row.course_id);
+  const exam = loadExam(course, row.exam_id);
+  const unitById = new Map(course.units.map((u) => [u.id, u]));
+  const attempts = new Map(
+    (db.prepare("SELECT question_id, response_json, confidence FROM attempts WHERE session_id = ?").all(sessionId) as {
+      question_id: string;
+      response_json: string;
+      confidence: string | null;
+    }[]).map((a) => [a.question_id, a]),
+  );
+  const submitted = !!row.ended_at;
+  const items = queue.map((it, i) => {
+    const base = { n: i + 1, questionId: it.questionId, unitId: it.unitId, presented: it.presented! };
+    if (!submitted) return { ...base, marked: null };
+    const a = attempts.get(it.questionId);
+    const response = a ? (JSON.parse(a.response_json) as string | null) : null;
+    const { q, format } = loadQuestion(db, row.course_id, it.questionId);
+    const fb = format.feedback(q, it.presented!, response ?? "") as Extract<ReturnType<typeof format.feedback>, { correctOptionId: string }>;
+    return {
+      ...base,
+      marked: {
+        ...fb,
+        blank: response == null,
+        unsure: a?.confidence === "unsure",
+        concept: conceptInfo(db, row.course_id, it.conceptId),
+        sources: formatSources(db, row.course_id, q.sources),
+      },
+    };
+  });
+  const byUnit = submitted
+    ? course.units.filter((u) => queue.some((it) => it.unitId === u.id)).map(({ id: u }) => {
+        const its = items.filter((it) => it.unitId === u);
+        return { unitId: u, label: unitById.get(u) ? unitLabel(unitById.get(u)!) : u, correct: its.filter((it) => it.marked?.correct).length, total: its.length };
+      })
+    : [];
+  const correct = items.filter((it) => it.marked?.correct).length;
+  return {
+    sessionId,
+    courseId: course.id,
+    courseName: course.name,
+    examId: exam.id,
+    examName: exam.name,
+    minutes: exam.format?.minutes ?? null,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    submitted,
+    items,
+    result: submitted
+      ? {
+          correct,
+          total: items.length,
+          pct: items.length ? correct / items.length : 0,
+          unsure: items.filter((it) => it.marked?.unsure).length,
+          unsureCorrect: items.filter((it) => it.marked?.unsure && it.marked.correct).length,
+          blank: items.filter((it) => it.marked?.blank).length,
+          predictedExamRecall: settings.predictedExamRecall ?? null,
+          byUnit,
+        }
+      : null,
+  };
+}
+
+/** Throw away a mock exam you haven't handed in (nothing was recorded for it yet). */
+export function discardMock(db: DB, sessionId: number) {
+  const { row } = loadMock(db, sessionId);
+  if (row.ended_at) throw new UserError("This mock exam has been handed in, so it's part of your history now.");
+  transaction(db, () => {
+    db.prepare("DELETE FROM attempts WHERE session_id = ?").run(sessionId);
+    db.prepare("DELETE FROM sessions WHERE id = ?").run(sessionId);
+  });
+}
+
+/** Mark the paper: one attempt per question; the first answer to each concept is its FSRS review. */
+export function submitMock(db: DB, sessionId: number, answers: { questionId: string; response: string | null; unsure?: boolean }[]) {
+  transaction(db, () => {
+    const { row, queue } = loadMock(db, sessionId);
+    if (row.ended_at) throw new UserError("This mock exam has already been submitted.");
+    const course = loadCourse(db, row.course_id);
+    const given = new Map(answers.map((a) => [a.questionId, a]));
+    const at = clock();
+    const reviewed = new Set<string>();
+    const ins = db.prepare(
+      `INSERT INTO attempts (session_id, course_id, question_id, concept_id, format, is_retest, purpose, presented_json,
+         response_json, correct, self_grade, confidence, response_ms, answered_at)
+       VALUES (?, ?, ?, ?, 'mcq', 0, 'mock', ?, ?, ?, NULL, ?, NULL, ?)`,
+    );
+    for (const it of queue) {
+      const a = given.get(it.questionId);
+      const response = a?.response && it.presented!.options.some((o) => o.id === a.response) ? a.response : null;
+      const { q } = loadQuestion(db, row.course_id, it.questionId);
+      const correct = response === q.answer;
+      const confidence = response == null ? null : a?.unsure ? "unsure" : "sure";
+      const res = ins.run(sessionId, row.course_id, it.questionId, it.conceptId, JSON.stringify(it.presented), JSON.stringify(response), correct ? 1 : 0, confidence, at.toISOString());
+      if (!reviewed.has(it.conceptId)) {
+        reviewed.add(it.conceptId);
+        const { grade } = applyReview(db, course, it.conceptId, it.unitId, correct, confidence, at, null);
+        db.prepare("UPDATE attempts SET rating = ? WHERE id = ?").run(grade, Number(res.lastInsertRowid));
+      }
+    }
+    db.prepare("UPDATE sessions SET position = ?, ended_at = ? WHERE id = ?").run(queue.length, at.toISOString(), sessionId);
+  });
+  return mockPaper(db, sessionId);
 }

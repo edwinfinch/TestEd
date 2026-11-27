@@ -42,8 +42,12 @@ export interface ValidationResult {
 
 export const expandHome = (p: string) => (p.startsWith("~") ? path.join(os.homedir(), p.slice(1)) : p);
 
+export const isUrl = (s: string) => /^https?:\/\//i.test(s);
+
+/** Local file for a unit's source, or null when it has none or it's a web page (a URL). */
 export function unitSourcePath(course: Course, unit: Unit): string | null {
-  return unit.source ? path.join(expandHome(course.materialsPath), unit.source) : null;
+  if (!unit.source || isUrl(unit.source)) return null;
+  return path.join(expandHome(course.materialsPath), unit.source);
 }
 
 /** Is this unit tested (rather than supporting-only) in this exam? */

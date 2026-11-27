@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Progress } from "./api.ts";
 import { go } from "./App.tsx";
-import { pctText } from "./Home.tsx";
+import { durationText, pctText } from "./Home.tsx";
 
 const TARGET = 0.9;
 
@@ -69,6 +69,10 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
           <span className="stat-num">{p.unseen}</span>
           <span className="stat-label">not seen yet</span>
         </div>
+        <div className="stat" title="Time spent in sessions for this exam, including reading feedback. Gaps over 5 minutes count as 5.">
+          <span className="stat-num">{durationText(p.studyMs)}</span>
+          <span className="stat-label">studied</span>
+        </div>
       </section>
       <p className="muted small">
         Exam-day recall is the predicted share of the {p.concepts} concepts you'd remember on exam day if you stopped studying now; concepts you haven't seen count as 0. The goal line is {Math.round(TARGET * 100)}%.
@@ -124,6 +128,8 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
         </section>
       )}
 
+      <Coverage units={p.coverage} />
+
       {p.memorised.length > 0 && (
         <section className="section">
           <h2 className="label">Needs new versions</h2>
@@ -143,6 +149,77 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
       <button className="primary big" onClick={startDaily} disabled={busy}>
         Start daily review · 20 questions
       </button>
+    </div>
+  );
+}
+
+type UnitCov = Progress["coverage"][number];
+const NOUN = { slides: ["slide", "slides"], pages: ["page", "pages"], sections: ["section", "sections"], none: ["part", "parts"] } as const;
+
+/** Which slides / pages / sections have questions citing them: a quick way to audit the question bank. */
+function Coverage({ units }: { units: UnitCov[] }) {
+  const shown = units.filter((u) => u.mode !== "none");
+  if (!shown.length) return null;
+  return (
+    <section className="section">
+      <h2 className="label">Coverage</h2>
+      <p className="muted small">
+        Each square is a slide or page of the source; the stronger the colour, the more questions cite it. Red outlines have no questions: skim those
+        slides yourself, or flag them for Claude to cover. Hatched squares were left out on purpose (title slides, videos, references).
+      </p>
+      {shown.map((u) => (
+        <CoverageUnit key={u.unitId} u={u} />
+      ))}
+    </section>
+  );
+}
+
+function CoverageUnit({ u }: { u: UnitCov }) {
+  const [one, many] = NOUN[u.mode];
+  const total = u.parts.length;
+  const level = (n: number) => (n === 0 ? 0 : n <= 2 ? 1 : n <= 5 ? 2 : 3);
+  const tip = (p: UnitCov["parts"][number]) =>
+    `${u.mode === "sections" ? p.label : `${one[0].toUpperCase()}${one.slice(1)} ${p.label}`}: ` +
+    (p.skipped ? `left out (${p.skipped})` : p.mcq + p.recall ? `${p.mcq} multiple choice, ${p.recall} typed` : "no questions");
+  return (
+    <div className="card cov-unit">
+      <div className="cov-head">
+        <strong>
+          {u.unitId} · {u.title}
+        </strong>
+        {!u.tested && <span className="tag tag-supporting">supporting</span>}
+        <span className="muted small cov-count">
+          {u.covered}/{total} {total === 1 ? one : many} with questions
+        </span>
+      </div>
+      {u.mode === "sections" ? (
+        <ul className="cov-sections">
+          {u.parts.map((p) => (
+            <li key={p.label} className={p.skipped ? "skipped" : p.mcq + p.recall ? "" : "gap"} title={tip(p)}>
+              <span>{p.label}</span>
+              <span className="muted small">{p.skipped ? "left out" : p.mcq + p.recall || "none"}</span>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <div className="cov-grid" role="list">
+          {u.parts.map((p) => (
+            <span key={p.label} role="listitem" className={`cov-cell l${level(p.mcq + p.recall)} ${p.skipped ? "skipped" : ""}`} title={tip(p)}>
+              {p.label}
+            </span>
+          ))}
+        </div>
+      )}
+      {u.uncovered.length > 0 && u.mode !== "sections" && (
+        <p className="small cov-gaps">
+          No questions: {many} {u.uncovered.join(", ")}
+        </p>
+      )}
+      {u.subsections.length > 0 && (
+        <p className="muted small">
+          Sections cited: {u.subsections.map((s) => `${s.label} (${s.mcq + s.recall})`).join(" · ")}
+        </p>
+      )}
     </div>
   );
 }

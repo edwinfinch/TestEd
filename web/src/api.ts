@@ -1,3 +1,5 @@
+import type { MyHook } from "../../server/hooks.ts";
+import type { mockPaper } from "../../server/sessions.ts";
 import type { answer, currentItem, overview, progressFor, revealRecall, reviewAttempt, summary } from "../../server/sessions.ts";
 
 export type Overview = { courses: ReturnType<typeof overview>; import: ImportStatus };
@@ -12,6 +14,8 @@ export type Progress = ReturnType<typeof progressFor>;
 export type Reveal = ReturnType<typeof revealRecall>;
 export type McqResult = Exclude<AnswerResult, { format: "recall" }>;
 export type RecallResult = Extract<AnswerResult, { format: "recall" }>;
+export type { MyHook };
+export type MockPaper = ReturnType<typeof mockPaper>;
 export type SelfGrade = "missed" | "partial" | "got_it";
 export interface ImportStatus {
   at: string;
@@ -56,6 +60,14 @@ export const api = {
     ),
   end: (id: number) => call<{ ok: true }>("POST", `/api/sessions/${id}/end`),
   summary: (id: number) => call<Summary>("GET", `/api/sessions/${id}/summary`),
+  startMock: (courseId: string, examId: string, size: number) => call<{ sessionId: number; size: number }>("POST", "/api/mocks", { courseId, examId, size }),
+  discardMock: (id: number) => call<{ ok: true }>("DELETE", `/api/mocks/${id}`),
+  mock: (id: number) => call<MockPaper>("GET", `/api/mocks/${id}`),
+  submitMock: (id: number, answers: { questionId: string; response: string | null; unsure: boolean }[]) =>
+    call<MockPaper>("POST", `/api/mocks/${id}/submit`, { answers }),
+  hooks: (courseId: string, questionId: string) =>
+    call<MyHook[]>("GET", `/api/hooks?${new URLSearchParams({ course: courseId, question: questionId })}`),
+  saveHook: (body: { courseId: string; questionId: string; scope: "concept" | "question"; text: string }) => call<MyHook[]>("POST", "/api/hooks", body),
   flag: (body: { courseId: string; questionId: string; attemptId?: number; reason: string; note?: string }) =>
     call<{ ok: true }>("POST", "/api/flags", body),
 };

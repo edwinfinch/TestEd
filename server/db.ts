@@ -89,6 +89,16 @@ const MIGRATIONS: string[] = [
   `
   ALTER TABLE attempts ADD COLUMN purpose TEXT;
   `,
+  // v0.2: what each seeding pass listed (sections) and skipped on purpose, for the coverage check;
+  // your own memory hooks, for a whole concept (question_id NULL) or one question.
+  `
+  ALTER TABLE seedings ADD COLUMN detail_json TEXT;
+  CREATE TABLE my_hooks (
+    id INTEGER PRIMARY KEY, course_id TEXT NOT NULL, concept_id TEXT NOT NULL, question_id TEXT,
+    text TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+  );
+  CREATE UNIQUE INDEX my_hooks_scope ON my_hooks (course_id, concept_id, IFNULL(question_id, ''));
+  `,
 ];
 
 export function openDb(file = DEFAULT_DB_PATH): DB {

@@ -156,3 +156,30 @@ test("replaying past answers rebuilds the same review state", () => {
   const after = db.prepare("SELECT concept_id, reps, lapses, state, priority_boost FROM review_state ORDER BY concept_id").all();
   assert.deepEqual(after, before);
 });
+
+test("exam-day recall is weighted by the content mix, not by how many concepts each kind has", async () => {
+  const { examProgress, loadCourse } = await import("../server/sessions.ts");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "tested-mix-"));
+  fs.mkdirSync(path.join(dir, "questions"));
+  fs.writeFileSync(path.join(dir, "x"), "x");
+  fs.writeFileSync(path.join(dir, "course.json"), JSON.stringify({
+    id: "mx", name: "MX", materialsPath: dir,
+    units: [{ id: "L1", kind: "lecture", title: "L", source: "x" }, { id: "R1", kind: "reading", title: "R", source: "x" }],
+    exams: [{ id: "t", name: "T", date: EXAM, units: ["L1", "R1"], contentMix: { lecture: 0.85, reading: 0.15 } }],
+  }));
+  // 1 lecture concept, 9 reading concepts; study only the lecture one.
+  const cs = [{ id: "LC", unit: "L1", name: "L" }, ...Array.from({ length: 9 }, (_, i) => ({ id: `RC${i}`, unit: "R1", name: `R${i}` }))];
+  const qs = cs.map((c) => ({ id: `${c.id}.q1`, concept: c.id, format: "mcq", stem: "s", answer: "b", why: "w",
+    options: [{ id: "a", text: "Alpha" }, { id: "b", text: "Bravo" }], optionWhy: { a: "x" }, sources: [{ unit: c.unit, ref: "1", role: "primary" }] }));
+  fs.writeFileSync(path.join(dir, "questions", "b.json"), JSON.stringify({ batch: "b", concepts: cs, questions: qs }));
+  const db = openDb(":memory:");
+  importCourse(db, dir);
+  day(0);
+  const s = createSession(db, { courseId: "mx", examId: "t", size: 1, kind: "focused", units: ["L1"] });
+  play(db, s.sessionId);
+  const course = loadCourse(db, "mx");
+  const p = examProgress(db, course, course.exams[0]);
+  const lectureRecall = p.examRecall! / 0.85; // readings are all unseen (0)
+  assert.ok(lectureRecall > 0.3 && lectureRecall <= 1, `lecture share should dominate: ${p.examRecall}`);
+  assert.ok(p.examRecall! > 0.2, "an unweighted mean would be ~1/10 of the lecture recall");
+});

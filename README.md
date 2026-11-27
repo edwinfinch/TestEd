@@ -24,7 +24,15 @@ To add a lecture, top up, or fix flagged questions, ask Claude in this folder; t
 
 - `courses/<id>/course.json`: units (lectures, readings, …), exams, and each exam's `contentMix` and `supporting` settings
 - `courses/<id>/questions/*.json`: question batches written by Claude
-- `data/tester.db`: your study history (not in git)
+- `data/tester.db`: your study history
+
+`courses/`, `data/` and `exports/` are not tracked in Git (the question banks are written from course materials), so back them up another way.
+
+## Mock exams and coverage
+
+**Mock exam** on the home screen gives a paper of any length (default 50) in the exam's content mix, on one page, marked when you hand it in. An unfinished one can be resumed or discarded. Take one the morning of an exam.
+
+The progress page's **Coverage** section shows which slides, pages or sections have questions, and lists the gaps to skim yourself or ask Claude to cover.
 
 ## Spaced review
 

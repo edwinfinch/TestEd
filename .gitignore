@@ -3,3 +3,7 @@ data/
 exports/
 web/dist/
 .DS_Store
+
+# Course content (question banks written from lecture slides and readings) stays on this Mac only.
+courses/*
+!courses/README.md

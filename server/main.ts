@@ -8,6 +8,8 @@ import { openDb, ROOT } from "./db.ts";
 import { changedSources, importAll, type ImportResult } from "./importer.ts";
 import { ensureReviewState } from "./scheduler.ts";
 import { exportTypedAnswers } from "./report.ts";
+import { hooksFor, saveHook } from "./hooks.ts";
+import { createMock, discardMock, mockPaper, submitMock } from "./sessions.ts";
 import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -107,6 +109,37 @@ app.post("/api/flags", async (c) => {
     note: typeof body.note === "string" ? body.note : undefined,
   });
   return c.json({ ok: true });
+});
+
+app.post("/api/mocks", async (c) => {
+  const body = await c.req.json();
+  return c.json(createMock(db, String(body.courseId), String(body.examId), body.size == null ? undefined : Number(body.size)));
+});
+
+app.delete("/api/mocks/:id", (c) => {
+  discardMock(db, id(c.req.param("id")));
+  return c.json({ ok: true });
+});
+
+app.get("/api/mocks/:id", (c) => c.json(mockPaper(db, id(c.req.param("id")))));
+
+app.post("/api/mocks/:id/submit", async (c) => {
+  const body = await c.req.json();
+  const answers = Array.isArray(body.answers) ? body.answers : [];
+  return c.json(
+    submitMock(
+      db,
+      id(c.req.param("id")),
+      answers.map((a: any) => ({ questionId: String(a.questionId), response: typeof a.response === "string" ? a.response : null, unsure: !!a.unsure })),
+    ),
+  );
+});
+
+app.get("/api/hooks", (c) => c.json(hooksFor(db, String(c.req.query("course") ?? ""), String(c.req.query("question") ?? ""))));
+
+app.post("/api/hooks", async (c) => {
+  const body = await c.req.json();
+  return c.json(saveHook(db, { courseId: String(body.courseId), questionId: String(body.questionId), scope: body.scope, text: String(body.text ?? "") }));
 });
 
 app.all("/api/*", (c) => c.json({ error: "Not found" }, 404));

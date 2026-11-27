@@ -10,7 +10,7 @@ export const UnitSchema = z
     kind: z.string().min(1), // lecture | reading | textbook | lab | … (open-ended)
     number: z.number().optional(),
     title: z.string().min(1),
-    source: z.string().optional(), // relative to the course's materialsPath
+    source: z.string().optional(), // a file relative to the course's materialsPath, or a web page URL
     status: z.enum(["planned", "partial", "complete"]).optional(),
   })
   .refine((u) => u.status === "planned" || !!u.source, {
@@ -30,6 +30,7 @@ export const ExamSchema = z.object({
       questions: z.number().int().positive(),
       formats: z.record(z.string(), z.number().min(0).max(1)).optional(),
       fiveOptionShare: z.number().min(0).max(1).optional(),
+      minutes: z.number().int().positive().optional(), // time allowed; the mock exam shows a countdown
     })
     .optional(),
 });
@@ -75,7 +76,18 @@ export const QuestionBase = z.object({
 export const BatchSchema = z.object({
   batch: Id,
   // What this seeding pass covered, per unit. Recorded on import with the source file's fingerprint.
-  seeding: z.array(z.object({ unit: Id, coverage: z.string().min(1) })).optional(),
+  // parts: every section of a section-based source (so the coverage check can list ones with no questions);
+  // skipped: slides/sections deliberately left without questions (title slide, video, references…) and why.
+  seeding: z
+    .array(
+      z.object({
+        unit: Id,
+        coverage: z.string().min(1),
+        parts: z.array(z.string().min(1)).optional(),
+        skipped: z.array(z.object({ ref: z.string().min(1), why: z.string().min(1) })).optional(),
+      }),
+    )
+    .optional(),
   concepts: z.array(ConceptSchema).optional(),
   questions: z.array(z.unknown()).optional(), // parsed per format
 });
