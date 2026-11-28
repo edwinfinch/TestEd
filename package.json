@@ -1,6 +1,6 @@
 {
   "name": "tested",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "description": "Local practice-testing app: question bank, spaced retrieval, short feedback after each question.",

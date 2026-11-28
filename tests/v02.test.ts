@@ -9,7 +9,7 @@ import { parseNumbers, parseRef } from "../server/coverage.ts";
 import { openDb } from "../server/db.ts";
 import { hooksFor, saveHook } from "../server/hooks.ts";
 import { importCourse } from "../server/importer.ts";
-import { answer, createMock, discardMock, MOCK_DEFAULT_SIZE, createSession, currentItem, mockPaper, overview, progressFor, studyTime, submitMock } from "../server/sessions.ts";
+import { answer, createMock, discardMock, MOCK_DEFAULT_SIZE, createSession, currentItem, mockPaper, overview, progressFor, setGoal, studyTime, submitMock } from "../server/sessions.ts";
 
 afterEach(() => setClock(null));
 
@@ -176,4 +176,49 @@ test("mock exams default to 50 questions, take a chosen length, and can be disca
   assert.equal(small.size, 5);
   submitMock(db, small.sessionId, []);
   assert.throws(() => discardMock(db, small.sessionId), /handed in/);
+});
+
+// ---------- v0.3 ----------
+
+test("a grade goal is saved per exam, validated, and shown beside the mock result", () => {
+  const db = setup();
+  assert.equal(overview(db, () => [])[0].exams[0].goal, null);
+  assert.throws(() => setGoal(db, "v02", "x", 0), /between 1% and 100%/);
+  assert.throws(() => setGoal(db, "v02", "x", 1.2), /between 1% and 100%/);
+  assert.throws(() => setGoal(db, "v02", "nope", 0.8));
+  setGoal(db, "v02", "x", 0.8);
+  setGoal(db, "v02", "x", 0.85); // replaces
+  assert.equal(overview(db, () => [])[0].exams[0].goal, 0.85);
+  const { sessionId } = createMock(db, "v02", "x", 4);
+  assert.equal(submitMock(db, sessionId, []).goal, 0.85);
+  setGoal(db, "v02", "x", null);
+  assert.equal(overview(db, () => [])[0].exams[0].goal, null);
+});
+
+test("the next mock defaults to the length you chose last time for that exam", () => {
+  const db = setup();
+  assert.equal(overview(db, () => [])[0].exams[0].mockDefaultSize, MOCK_DEFAULT_SIZE);
+  const a = createMock(db, "v02", "x", 12);
+  assert.equal(overview(db, () => [])[0].exams[0].mockDefaultSize, 12);
+  discardMock(db, a.sessionId); // a discarded mock doesn't count
+  assert.equal(overview(db, () => [])[0].exams[0].mockDefaultSize, MOCK_DEFAULT_SIZE);
+  const b = createMock(db, "v02", "x", 60); // more than the bank holds: still remembers what you asked for
+  submitMock(db, b.sessionId, []);
+  assert.equal(overview(db, () => [])[0].exams[0].mockDefaultSize, 60);
+});
+
+test("options crossed out on a mock are kept on the marked paper", () => {
+  const db = setup();
+  const { sessionId } = createMock(db, "v02", "x", 3);
+  const paper = mockPaper(db, sessionId);
+  const [q1, q2] = paper.items;
+  const marked = submitMock(db, sessionId, [
+    { questionId: q1.questionId, response: "b", unsure: true, crossed: ["a", "c", "zzz", "a"] },
+    { questionId: q2.questionId, response: "a", crossed: ["b"] },
+  ]);
+  assert.deepEqual(marked.items[0].marked!.crossed.sort(), ["a", "c"]); // unknown ids and repeats dropped
+  assert.equal(marked.items[0].marked!.unsure, true);
+  assert.deepEqual(marked.items[1].marked!.crossed, ["b"]);
+  assert.deepEqual(marked.items[2].marked!.crossed, []);
+  assert.deepEqual(mockPaper(db, sessionId).items[1].marked!.crossed, ["b"]); // survives a reload
 });

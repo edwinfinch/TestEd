@@ -55,6 +55,7 @@ export function Home() {
   const [kind, setKind] = useState<Kind>("daily");
   const [chosenUnits, setChosenUnits] = useState<string[]>([]);
   const [mockSize, setMockSize] = useState("50");
+  const [showMockSize, setShowMockSize] = useState(false);
 
   const startMock = async () => {
     if (!exam) return;
@@ -119,6 +120,12 @@ export function Home() {
 
   const course: CourseInfo | undefined = data?.courses.find((c) => c.id === courseId);
   const exam = course?.exams.find((e) => e.id === examId);
+  // Each exam's mock defaults to the length you chose last time for it (50 before your first).
+  useEffect(() => {
+    if (!exam) return;
+    setMockSize(String(exam.mockDefaultSize));
+    setShowMockSize(false);
+  }, [courseId, examId, exam?.mockDefaultSize]);
   const mockSizeOk = /^\d+$/.test(mockSize) && Number(mockSize) >= 1 && Number(mockSize) <= 200;
   const effectiveSize = custom ? Number(custom) : size;
   const sizeOk = Number.isInteger(effectiveSize) && effectiveSize >= 1 && effectiveSize <= 200;
@@ -318,12 +325,8 @@ export function Home() {
           {exam && exam.testedQuestions > 0 && (
             <section className="section mock-cta">
               <h2 className="label">Mock exam</h2>
-              <p className="muted small">
-                A full paper in the exam's mix, on one page, marked at the end. Take one the morning of the exam to see where you stand.
-                {exam.realExamSize && ` The real exam has ${exam.realExamSize} questions.`}
-                {exam.lastMock &&
-                  ` Last mock: ${pctText(exam.lastMock.pct)} on ${new Date(exam.lastMock.at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}.`}
-              </p>
+              <p className="muted small">A full paper in the exam's mix, on one page, marked at the end.</p>
+              <GoalVsMock courseId={course.id} exam={exam} onSaved={load} />
               {exam.openMockId ? (
                 <div className="mock-row">
                   <button className="secondary big" disabled={busy} onClick={startMock}>
@@ -334,21 +337,29 @@ export function Home() {
                   </button>
                 </div>
               ) : (
-                <div className="mock-row">
-                  <label className="muted small">
-                    Questions{" "}
-                    <input
-                      className={`chip-input ${mockSizeOk ? "on" : ""}`}
-                      inputMode="numeric"
-                      value={mockSize}
-                      onChange={(e) => setMockSize(e.target.value.replace(/\D/g, "").slice(0, 3))}
-                      onKeyDown={(e) => e.key === "Enter" && startMock()}
-                      aria-label="Mock exam length"
-                    />
-                  </label>
+                <div className="mock-start">
                   <button className="secondary big" disabled={busy || !mockSizeOk} onClick={startMock}>
                     Start mock exam · {mockSizeOk ? Number(mockSize) : "?"} questions
                   </button>
+                  {showMockSize ? (
+                    <label className="mock-size muted small">
+                      Number of questions
+                      <input
+                        className={`chip-input ${mockSizeOk ? "on" : ""}`}
+                        inputMode="numeric"
+                        autoFocus
+                        value={mockSize}
+                        onChange={(e) => setMockSize(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                        onKeyDown={(e) => e.key === "Enter" && startMock()}
+                        aria-label="Mock exam length"
+                      />
+                      <span>1–200</span>
+                    </label>
+                  ) : (
+                    <button className="linkish small mock-size" onClick={() => setShowMockSize(true)}>
+                      Set amount of questions
+                    </button>
+                  )}
                 </div>
               )}
             </section>
@@ -409,6 +420,106 @@ function ExamStats({ exam }: { exam: ExamInfo }) {
           <strong>{durationText(p.studyMs)}</strong> studied
         </span>
       )}
+    </div>
+  );
+}
+
+/** Your grade goal for this exam beside your latest mock score, with a bar: the fill is the mock, the tick is the goal. */
+function GoalVsMock({ courseId, exam, onSaved }: { courseId: string; exam: ExamInfo; onSaved: () => void }) {
+  const [editing, setEditing] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const goal = exam.goal;
+  const last = exam.lastMock;
+  const textOk = /^\d{1,3}$/.test(text) && Number(text) >= 1 && Number(text) <= 100;
+
+  const save = async (value: number | null) => {
+    try {
+      await api.setGoal(courseId, exam.id, value);
+      setEditing(false);
+      setError(null);
+      onSaved();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const edit = () => {
+    setText(goal != null ? String(Math.round(goal * 100)) : "");
+    setEditing(true);
+  };
+
+  const gap = goal != null && last ? Math.round(last.pct * 100) - Math.round(goal * 100) : null;
+  const lastWhen = last && new Date(last.at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  return (
+    <div className="goal">
+      {editing ? (
+        <div className="goal-edit">
+          <label className="small">
+            Grade goal{" "}
+            <input
+              className={`chip-input ${textOk ? "on" : ""}`}
+              inputMode="numeric"
+              autoFocus
+              value={text}
+              placeholder="80"
+              onChange={(e) => setText(e.target.value.replace(/\D/g, "").slice(0, 3))}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && textOk) save(Number(text) / 100);
+                if (e.key === "Escape") setEditing(false);
+              }}
+              aria-label="Grade goal in percent"
+            />{" "}
+            %
+          </label>
+          <button className="chip small" disabled={!textOk} onClick={() => save(Number(text) / 100)}>
+            Save
+          </button>
+          {goal != null && (
+            <button className="linkish small" onClick={() => save(null)}>
+              Remove goal
+            </button>
+          )}
+          <button className="linkish small" onClick={() => setEditing(false)}>
+            Cancel
+          </button>
+        </div>
+      ) : goal == null ? (
+        <div className="goal-line small">
+          <span className="muted">{last ? `Last mock: ${pctText(last.pct)} on ${lastWhen}.` : "No mock exam yet."}</span>
+          <button className="linkish small" onClick={edit}>
+            Set a grade goal
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="goal-line small">
+            <span>
+              Goal <strong>{pctText(goal)}</strong>
+              {last ? (
+                <>
+                  {" "}
+                  · last mock <strong>{pctText(last.pct)}</strong> <span className="muted">({lastWhen})</span>
+                </>
+              ) : (
+                <span className="muted"> · no mock exam yet</span>
+              )}
+            </span>
+            {gap != null && (
+              <span className={gap >= 0 ? "up" : "down"}>{gap >= 0 ? `Goal met${gap > 0 ? ` (+${gap})` : ""}` : `${-gap} points to go`}</span>
+            )}
+            <button className="linkish small" onClick={edit}>
+              Change
+            </button>
+          </div>
+          {last && (
+            <div className="goal-track" aria-hidden>
+              <div className={`goal-fill ${gap != null && gap >= 0 ? "tone-good" : "tone-ok"}`} style={{ width: `${Math.min(100, last.pct * 100)}%` }} />
+              <div className="goal-tick" style={{ left: `${goal * 100}%` }} />
+            </div>
+          )}
+        </>
+      )}
+      {error && <p className="error small">{error}</p>}
     </div>
   );
 }

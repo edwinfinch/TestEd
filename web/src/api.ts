@@ -63,8 +63,9 @@ export const api = {
   startMock: (courseId: string, examId: string, size: number) => call<{ sessionId: number; size: number }>("POST", "/api/mocks", { courseId, examId, size }),
   discardMock: (id: number) => call<{ ok: true }>("DELETE", `/api/mocks/${id}`),
   mock: (id: number) => call<MockPaper>("GET", `/api/mocks/${id}`),
-  submitMock: (id: number, answers: { questionId: string; response: string | null; unsure: boolean }[]) =>
+  submitMock: (id: number, answers: { questionId: string; response: string | null; unsure: boolean; crossed: string[] }[]) =>
     call<MockPaper>("POST", `/api/mocks/${id}/submit`, { answers }),
+  setGoal: (courseId: string, examId: string, goal: number | null) => call<{ goal: number | null }>("PUT", "/api/goals", { courseId, examId, goal }),
   hooks: (courseId: string, questionId: string) =>
     call<MyHook[]>("GET", `/api/hooks?${new URLSearchParams({ course: courseId, question: questionId })}`),
   saveHook: (body: { courseId: string; questionId: string; scope: "concept" | "question"; text: string }) => call<MyHook[]>("POST", "/api/hooks", body),

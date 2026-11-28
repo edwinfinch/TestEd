@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type Summary } from "./api.ts";
 import { go } from "./App.tsx";
+import { BreakGate, breakOffered, clearBreakOffer } from "./Break.tsx";
 
 const pct = (x: number | null) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 
@@ -15,6 +16,7 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [exported, setExported] = useState<string | null>(null);
+  const [resting, setResting] = useState(() => breakOffered(sessionId));
 
   async function exportTyped() {
     try {
@@ -33,12 +35,19 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
   }
 
   useEffect(() => {
-    api.summary(sessionId).then(setS).catch((e) => setError(e.message));
+    api
+      .summary(sessionId)
+      .then((r) => {
+        if (!r.answered) clearBreakOffer(sessionId); // nothing studied, nothing to rest after
+        setS(r);
+      })
+      .catch((e) => setError(e.message));
   }, [sessionId]);
 
   // Cmd-Z (Ctrl-Z) from the results goes back to the last answered question, e.g. after an accidental Enter.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (breakOffered(sessionId)) return;
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z" && !(e.target as HTMLElement).closest("input, textarea")) {
         e.preventDefault();
         go(`/session/${sessionId}/review`);
@@ -61,6 +70,16 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
     }
   }
 
+  if (resting && s?.answered)
+    return (
+      <BreakGate
+        what="session"
+        onDone={() => {
+          clearBreakOffer(sessionId);
+          setResting(false);
+        }}
+      />
+    );
   if (!s) return <div className="page">{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
   if (!s.answered)
     return (

@@ -749,7 +749,8 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
           .all(id, exam.id) as { id: number; ended_at: string | null; correct: number | null; size: number }[];
         const lastMock = mocks.find((m) => m.ended_at);
         return {
-          mockDefaultSize: MOCK_DEFAULT_SIZE,
+          mockDefaultSize: lastMockSize(db, id, exam.id),
+          goal: goalFor(db, id, exam.id),
           realExamSize: exam.format?.questions ?? null,
           openMockId: mocks[0] && !mocks[0].ended_at ? Number(mocks[0].id) : null,
           lastMock: lastMock ? { sessionId: Number(lastMock.id), at: lastMock.ended_at!, pct: Number(lastMock.correct ?? 0) / Number(lastMock.size) } : null,
@@ -894,6 +895,37 @@ export function progressFor(db: DB, courseId: string, examId: string) {
 
 export const MOCK_DEFAULT_SIZE = 50;
 
+/** The length you chose for your latest mock of this exam, so the next one defaults to it (50 before any). */
+export function lastMockSize(db: DB, courseId: string, examId: string): number {
+  const r = db
+    .prepare("SELECT settings_json, size FROM sessions WHERE course_id = ? AND exam_id = ? AND kind = 'mock' ORDER BY id DESC LIMIT 1")
+    .get(courseId, examId) as { settings_json: string; size: number } | undefined;
+  if (!r) return MOCK_DEFAULT_SIZE;
+  const requested = Number(JSON.parse(r.settings_json).requestedSize);
+  return Number.isInteger(requested) && requested >= 1 ? requested : Number(r.size);
+}
+
+/** Your grade goal for an exam (0–1), or null if you haven't set one. */
+export function goalFor(db: DB, courseId: string, examId: string): number | null {
+  const r = db.prepare("SELECT goal FROM exam_goals WHERE course_id = ? AND exam_id = ?").get(courseId, examId) as { goal: number } | undefined;
+  return r ? Number(r.goal) : null;
+}
+
+/** Set (0 < goal ≤ 1) or clear (null) the grade you're aiming for on an exam. */
+export function setGoal(db: DB, courseId: string, examId: string, goal: number | null) {
+  loadExam(loadCourse(db, courseId), examId);
+  if (goal == null) {
+    db.prepare("DELETE FROM exam_goals WHERE course_id = ? AND exam_id = ?").run(courseId, examId);
+    return { goal: null };
+  }
+  if (!Number.isFinite(goal) || goal <= 0 || goal > 1) throw new UserError("A grade goal must be between 1% and 100%.");
+  db.prepare(
+    `INSERT INTO exam_goals (course_id, exam_id, goal, updated_at) VALUES (?, ?, ?, ?)
+     ON CONFLICT (course_id, exam_id) DO UPDATE SET goal = excluded.goal, updated_at = excluded.updated_at`,
+  ).run(courseId, examId, goal, now());
+  return { goal };
+}
+
 export function createMock(db: DB, courseId: string, examId: string, size = MOCK_DEFAULT_SIZE) {
   if (!Number.isInteger(size) || size < 1 || size > 200) throw new UserError("A mock exam must have between 1 and 200 questions.");
   const course = loadCourse(db, courseId);
@@ -934,7 +966,11 @@ export function createMock(db: DB, courseId: string, examId: string, size = MOCK
 function loadMock(db: DB, sessionId: number) {
   const s = db.prepare("SELECT * FROM sessions WHERE id = ? AND kind = 'mock'").get(sessionId) as (SessionRow & { settings_json: string }) | undefined;
   if (!s) throw new UserError(`Session ${sessionId} isn't a mock exam.`);
-  return { row: s, queue: JSON.parse(s.queue_json) as QueueItem[], settings: JSON.parse(s.settings_json) as { predictedExamRecall?: number | null } };
+  return {
+    row: s,
+    queue: JSON.parse(s.queue_json) as QueueItem[],
+    settings: JSON.parse(s.settings_json) as { predictedExamRecall?: number | null; crossed?: Record<string, string[]> },
+  };
 }
 
 /** The paper (and, once submitted, the marked answers with explanations). */
@@ -964,6 +1000,7 @@ export function mockPaper(db: DB, sessionId: number) {
         ...fb,
         blank: response == null,
         unsure: a?.confidence === "unsure",
+        crossed: settings.crossed?.[it.questionId] ?? [], // options you'd crossed out when you handed in
         concept: conceptInfo(db, row.course_id, it.conceptId),
         sources: formatSources(db, row.course_id, q.sources),
       },
@@ -986,6 +1023,7 @@ export function mockPaper(db: DB, sessionId: number) {
     startedAt: row.started_at,
     endedAt: row.ended_at,
     submitted,
+    goal: goalFor(db, course.id, exam.id),
     items,
     result: submitted
       ? {
@@ -1013,9 +1051,13 @@ export function discardMock(db: DB, sessionId: number) {
 }
 
 /** Mark the paper: one attempt per question; the first answer to each concept is its FSRS review. */
-export function submitMock(db: DB, sessionId: number, answers: { questionId: string; response: string | null; unsure?: boolean }[]) {
+export function submitMock(
+  db: DB,
+  sessionId: number,
+  answers: { questionId: string; response: string | null; unsure?: boolean; crossed?: string[] }[],
+) {
   transaction(db, () => {
-    const { row, queue } = loadMock(db, sessionId);
+    const { row, queue, settings } = loadMock(db, sessionId);
     if (row.ended_at) throw new UserError("This mock exam has already been submitted.");
     const course = loadCourse(db, row.course_id);
     const given = new Map(answers.map((a) => [a.questionId, a]));
@@ -1039,7 +1081,18 @@ export function submitMock(db: DB, sessionId: number, answers: { questionId: str
         db.prepare("UPDATE attempts SET rating = ? WHERE id = ?").run(grade, Number(res.lastInsertRowid));
       }
     }
-    db.prepare("UPDATE sessions SET position = ?, ended_at = ? WHERE id = ?").run(queue.length, at.toISOString(), sessionId);
+    // Keep what you'd crossed out, so the marked paper shows where your thinking was.
+    const crossed: Record<string, string[]> = {};
+    for (const it of queue) {
+      const ids = (given.get(it.questionId)?.crossed ?? []).filter((x) => it.presented!.options.some((o) => o.id === x));
+      if (ids.length) crossed[it.questionId] = [...new Set(ids)];
+    }
+    db.prepare("UPDATE sessions SET position = ?, ended_at = ?, settings_json = ? WHERE id = ?").run(
+      queue.length,
+      at.toISOString(),
+      JSON.stringify({ ...settings, crossed }),
+      sessionId,
+    );
   });
   return mockPaper(db, sessionId);
 }

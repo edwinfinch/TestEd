@@ -9,7 +9,7 @@ import { changedSources, importAll, type ImportResult } from "./importer.ts";
 import { ensureReviewState } from "./scheduler.ts";
 import { exportTypedAnswers } from "./report.ts";
 import { hooksFor, saveHook } from "./hooks.ts";
-import { createMock, discardMock, mockPaper, submitMock } from "./sessions.ts";
+import { createMock, discardMock, mockPaper, setGoal, submitMock } from "./sessions.ts";
 import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -130,9 +130,19 @@ app.post("/api/mocks/:id/submit", async (c) => {
     submitMock(
       db,
       id(c.req.param("id")),
-      answers.map((a: any) => ({ questionId: String(a.questionId), response: typeof a.response === "string" ? a.response : null, unsure: !!a.unsure })),
+      answers.map((a: any) => ({
+        questionId: String(a.questionId),
+        response: typeof a.response === "string" ? a.response : null,
+        unsure: !!a.unsure,
+        crossed: Array.isArray(a.crossed) ? a.crossed.map(String) : [],
+      })),
     ),
   );
+});
+
+app.put("/api/goals", async (c) => {
+  const body = await c.req.json();
+  return c.json(setGoal(db, String(body.courseId), String(body.examId), body.goal == null ? null : Number(body.goal)));
 });
 
 app.get("/api/hooks", (c) => c.json(hooksFor(db, String(c.req.query("course") ?? ""), String(c.req.query("question") ?? ""))));

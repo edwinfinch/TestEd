@@ -99,6 +99,13 @@ const MIGRATIONS: string[] = [
   );
   CREATE UNIQUE INDEX my_hooks_scope ON my_hooks (course_id, concept_id, IFNULL(question_id, ''));
   `,
+  // v0.3: the grade you're aiming for on each exam (a fraction, 0–1).
+  `
+  CREATE TABLE exam_goals (
+    course_id TEXT NOT NULL, exam_id TEXT NOT NULL, goal REAL NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (course_id, exam_id)
+  );
+  `,
 ];
 
 export function openDb(file = DEFAULT_DB_PATH): DB {

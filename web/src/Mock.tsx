@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type MockPaper } from "./api.ts";
 import { go } from "./App.tsx";
 import { durationText, pctText } from "./Home.tsx";
 import { md } from "./md.ts";
 import { MyHooks } from "./MyHooks.tsx";
+import { BreakGate } from "./Break.tsx";
+import { StrikeLabel } from "./Session.tsx";
 
 const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
 type Answer = { response: string | null; unsure: boolean; crossed: string[] };
@@ -34,6 +36,7 @@ export function MockExam({ sessionId }: { sessionId: number }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [nowMs, setNowMs] = useState(Date.now());
+  const [resting, setResting] = useState(false);
 
   useEffect(() => {
     api.mock(sessionId).then(setPaper).catch((e) => setError(e.message));
@@ -76,7 +79,10 @@ export function MockExam({ sessionId }: { sessionId: number }) {
     try {
       const r = await api.submitMock(
         sessionId,
-        paper.items.map((it) => ({ questionId: it.questionId, response: answers[it.questionId]?.response ?? null, unsure: !!answers[it.questionId]?.unsure })),
+        paper.items.map((it) => {
+          const a = answers[it.questionId];
+          return { questionId: it.questionId, response: a?.response ?? null, unsure: !!a?.unsure, crossed: a?.crossed ?? [] };
+        }),
       );
       try {
         localStorage.removeItem(storeKey(sessionId));
@@ -84,6 +90,7 @@ export function MockExam({ sessionId }: { sessionId: number }) {
         /* ignore */
       }
       setPaper(r);
+      setResting(true); // offer a break before the marks
       window.scrollTo({ top: 0 });
     } catch (e) {
       setError((e as Error).message);
@@ -93,6 +100,16 @@ export function MockExam({ sessionId }: { sessionId: number }) {
   };
 
   if (!paper) return <div className="page">{error ? <p className="error">{error}</p> : <p className="muted">Loading…</p>}</div>;
+  if (resting)
+    return (
+      <BreakGate
+        what="mock exam"
+        onDone={() => {
+          setResting(false);
+          window.scrollTo({ top: 0 });
+        }}
+      />
+    );
 
   const elapsed = (paper.endedAt ? Date.parse(paper.endedAt) : nowMs) - Date.parse(paper.startedAt);
   const limitMs = paper.minutes ? paper.minutes * 60_000 : null;
@@ -131,6 +148,7 @@ export function MockExam({ sessionId }: { sessionId: number }) {
       </header>
 
       {paper.result && <MockResults paper={paper} elapsed={elapsed} />}
+      {paper.result && <MockRail paper={paper} />}
 
       <ol className="mock-questions">
         {paper.items.map((it) => (
@@ -168,16 +186,78 @@ export function MockExam({ sessionId }: { sessionId: number }) {
   );
 }
 
+/** Scroll to a question on the paper and flash it briefly so your eye lands on it. */
+function jumpTo(n: number) {
+  const el = document.getElementById(`q${n}`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: "smooth", block: "start" });
+  el.classList.remove("flash");
+  void el.offsetWidth; // restart the animation
+  el.classList.add("flash");
+}
+
+/** Links to the questions you got wrong and the ones you weren't sure about. */
+function JumpLists({ paper }: { paper: MockPaper }) {
+  const wrong = paper.items.filter((it) => it.marked && !it.marked.correct);
+  const unsure = paper.items.filter((it) => it.marked?.unsure);
+  const link = (it: MockPaper["items"][number], cls: string, title: string) => (
+    <a
+      key={it.n}
+      href={`#q${it.n}`}
+      className={`jump ${cls}`}
+      title={title}
+      onClick={(e) => {
+        e.preventDefault();
+        jumpTo(it.n);
+      }}
+    >
+      {it.n}
+    </a>
+  );
+  return (
+    <div className="jump-lists">
+      <div>
+        <div className="jump-label">Wrong ({wrong.length})</div>
+        {wrong.length ? (
+          <div className="jumps">{wrong.map((it) => link(it, "jump-wrong", it.marked!.blank ? "Left blank" : `You chose ${it.marked!.chosenLetter}`))}</div>
+        ) : (
+          <div className="muted small">None</div>
+        )}
+      </div>
+      <div>
+        <div className="jump-label">Not sure ({unsure.length})</div>
+        {unsure.length ? (
+          <div className="jumps">
+            {unsure.map((it) => link(it, `jump-unsure ${it.marked!.correct ? "got" : "missed"}`, it.marked!.correct ? "Not sure, but right" : "Not sure, and wrong"))}
+          </div>
+        ) : (
+          <div className="muted small">None</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function GoalNote({ pct, goal }: { pct: number; goal: number | null }) {
+  if (goal == null) return null;
+  const gap = Math.round(pct * 100) - Math.round(goal * 100);
+  return (
+    <span className={`goal-note ${gap >= 0 ? "up" : "down"}`}>
+      Goal {pctText(goal)}: {gap >= 0 ? `met${gap > 0 ? ` by ${gap}` : ""}` : `${-gap} points short`}
+    </span>
+  );
+}
+
 function MockResults({ paper, elapsed }: { paper: MockPaper; elapsed: number }) {
   const r = paper.result!;
-  const wrongFirst = useMemo(() => paper.items.filter((it) => it.marked && !it.marked.correct).map((it) => it.n), [paper]);
   return (
-    <section className="mock-results">
+    <section className="mock-results" id="mock-results">
       <div className="mock-score">
         <span className="pct">{pctText(r.pct)}</span>
         <span>
           {r.correct} of {r.total} correct · {durationText(elapsed)}
         </span>
+        <GoalNote pct={r.pct} goal={paper.goal} />
       </div>
       <p className="small">
         {r.predictedExamRecall != null && (
@@ -206,21 +286,58 @@ function MockResults({ paper, elapsed }: { paper: MockPaper; elapsed: number }) 
           ))}
         </tbody>
       </table>
-      {wrongFirst.length > 0 && (
-        <p className="small">
-          Missed:{" "}
-          {wrongFirst.map((n, i) => (
-            <span key={n}>
-              {i > 0 && ", "}
-              <a href={`#q${n}`} onClick={(e) => { e.preventDefault(); document.getElementById(`q${n}`)?.scrollIntoView({ behavior: "smooth" }); }}>
-                {n}
-              </a>
-            </span>
-          ))}
-          . Each concept you answered now counts as a review in your schedule.
-        </p>
-      )}
+      <JumpLists paper={paper} />
+      <p className="muted small">Each concept you answered now counts as a review in your schedule.</p>
     </section>
+  );
+}
+
+/**
+ * The results summary, kept in view while you read through the paper: a rail beside the paper on
+ * wide screens, a bar along the top (lists folded away) on narrow ones. Appears once the full
+ * results box has scrolled off.
+ */
+function MockRail({ paper }: { paper: MockPaper }) {
+  const r = paper.result!;
+  const [visible, setVisible] = useState(false);
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const box = document.getElementById("mock-results");
+    if (!box || typeof IntersectionObserver === "undefined") return setVisible(true);
+    const io = new IntersectionObserver(([e]) => setVisible(!e.isIntersecting && e.boundingClientRect.top < 0));
+    io.observe(box);
+    return () => io.disconnect();
+  }, []);
+  const wrong = paper.items.filter((it) => it.marked && !it.marked.correct).length;
+  const unsure = r.unsure;
+  return (
+    <aside className={`mock-rail ${visible ? "shown" : ""} ${open ? "open" : ""}`} aria-label="Results summary" aria-hidden={!visible}>
+      <div className="rail-inner">
+        <div className="rail-head">
+          <span className="rail-pct">{pctText(r.pct)}</span>
+          <span className="rail-sub">
+            {r.correct}/{r.total}
+          </span>
+          <GoalNote pct={r.pct} goal={paper.goal} />
+          <button className="linkish small rail-toggle" onClick={() => setOpen((v) => !v)} tabIndex={visible ? 0 : -1}>
+            {wrong} wrong · {unsure} not sure {open ? "▴" : "▾"}
+          </button>
+        </div>
+        <div className="rail-body">
+          <JumpLists paper={paper} />
+          <button
+            className="linkish small"
+            tabIndex={visible ? 0 : -1}
+            onClick={() => {
+              setOpen(false);
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }}
+          >
+            ↑ Back to the results
+          </button>
+        </div>
+      </div>
+    </aside>
   );
 }
 
@@ -241,13 +358,14 @@ function MockQuestion({
   const ref = useRef<HTMLLIElement>(null);
   const chosen = m ? (m.blank ? null : m.chosenOptionId) : answer.response;
   const state = (id: string) => (!m ? (chosen === id ? "selected" : "") : id === m.correctOptionId ? "correct" : id === chosen ? "wrong" : "");
-  const crossed = m ? [] : answer.crossed;
+  const crossed = m ? m.crossed : answer.crossed;
 
   return (
-    <li id={`q${item.n}`} ref={ref} className={`mock-q ${m ? (m.correct ? "is-correct" : "is-wrong") : ""}`}>
+    <li id={`q${item.n}`} ref={ref} className={`mock-q ${m ? (m.correct ? "is-correct" : "is-wrong") : ""} ${m?.unsure ? "is-unsure" : ""}`}>
       <div className="mock-q-head">
         <span className="mock-n">{item.n}.</span>
         <div className="mock-stem" dangerouslySetInnerHTML={md(p.stem)} />
+        {m?.unsure && <span className="unsure-tag">Not sure</span>}
       </div>
       {p.statements && (
         <ol className="mock-statements">
@@ -298,9 +416,10 @@ function MockQuestion({
                     }))
                   }
                 >
-                  {isCrossed ? "↺" : "✕"}
+                  <StrikeLabel letter={o.letter} crossed={isCrossed} />
                 </button>
               )}
+              {m && isCrossed && <span className="crossed-note">crossed out</span>}
             </li>
           );
         })}
@@ -321,6 +440,7 @@ function MockQuestion({
                 You chose {m.chosenLetter}{m.unsure ? " (not sure)" : ""}. The answer is {m.correctLetter}.
               </strong>
             )}{" "}
+            {m.crossed.includes(m.correctOptionId) && <span className="muted">You'd crossed out the right answer. </span>}
             <button className="linkish small" onClick={() => setOpen((v) => !v)}>
               {open ? "Hide explanation" : "Why?"}
             </button>

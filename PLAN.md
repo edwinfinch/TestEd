@@ -486,6 +486,13 @@ As built:
 - Typed recall shows its key-point count as empty boxes before you answer.
 - Course content (`courses/*`) is no longer tracked in Git.
 
+**v0.3 (built 2026-11-28):**
+- Grade goal per exam (`exam_goals`, migration 5), set on the home screen and shown against the latest mock (bar with a goal tick) and on the marked paper.
+- A two-minute break offered after a session or mock exam, before the results: countdown, then a synthesised singing-bowl bell (Web Audio, scheduled on the audio clock so it rings on time in a background tab). Results stay hidden until you skip or finish.
+- Mock length defaults to the length of your latest mock for that exam (`settings_json.requestedSize`), 50 before the first; the length field is behind "Set amount of questions".
+- Crossed-out options are saved on hand-in (`settings_json.crossed`) and shown on the marked paper. Not-sure answers get an amber stripe and tag. Links to wrong and not-sure questions sit in the results box and in a floating summary (side rail on wide screens, top bar on narrow ones).
+- The ✕ cross-out button shows the option's letter; keyboard shortcuts are folded behind "Show keyboard shortcuts"; more space above the typed-answer verdict.
+
 **Later, not planned yet:** more question formats, Claude grading typed answers through the API, hosting for phone use.
 
 ### Timeline for PSYCH 257 Test 3 (Dec 7, 2026; 14 days from Nov 23)

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { api, type AnswerResult, type McqResult, type RecallResult, type Reveal, type Review, type SelfGrade } from "./api.ts";
 import type { Item } from "./api.ts";
 import { go } from "./App.tsx";
+import { offerBreak } from "./Break.tsx";
 import { md } from "./md.ts";
 import { MyHooks } from "./MyHooks.tsx";
 
@@ -65,7 +66,10 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         if (cur.done) {
           setItem(null);
           setDone(true);
-          if (redirectIfDone) go(`/summary/${sessionId}`);
+          if (redirectIfDone) {
+            offerBreak(sessionId);
+            go(`/summary/${sessionId}`);
+          }
           return;
         }
         setItem(cur);
@@ -200,6 +204,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
   const endEarly = async () => {
     if (!confirm("End this session now? Your answers so far are saved.")) return;
     await api.end(sessionId).catch(() => {});
+    offerBreak(sessionId);
     go(`/summary/${sessionId}`);
   };
 
@@ -322,9 +327,9 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
           </>
         )}
         {toast && <div className="toast">{toast}</div>}
-        <p className="muted small hint">
+        <ShortcutHint>
           {UNDO} further back · {REDO} or Enter to return
-        </p>
+        </ShortcutHint>
       </div>
     );
   }
@@ -410,7 +415,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
       )}
       {error && <p className="error">{error}</p>}
       {toast && <div className="toast">{toast}</div>}
-      <p className="muted small hint">
+      <ShortcutHint>
         {p.format === "recall"
           ? result
             ? `Enter for next · ${UNDO} to look back`
@@ -420,7 +425,35 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
           : result
             ? `Enter for next · ${UNDO} to look back at the previous question`
             : `1–${p.options.length} or A–${p.options.at(-1)!.letter} to choose · Shift+key or right-click to cross out · Q sure · W unsure · Enter to check · ${UNDO} previous question`}
-      </p>
+      </ShortcutHint>
+    </div>
+  );
+}
+
+/** The keyboard shortcuts line, folded away behind a text button (your choice is remembered). */
+function ShortcutHint({ children }: { children: React.ReactNode }) {
+  const [shown, setShown] = useState(() => {
+    try {
+      return localStorage.getItem("tested.shortcuts") === "shown";
+    } catch {
+      return false;
+    }
+  });
+  const toggle = () =>
+    setShown((v) => {
+      try {
+        localStorage.setItem("tested.shortcuts", v ? "hidden" : "shown");
+      } catch {
+        /* ignore */
+      }
+      return !v;
+    });
+  return (
+    <div className="hint">
+      <button className="linkish small" onClick={toggle} tabIndex={-1}>
+        {shown ? "Hide keyboard shortcuts" : "Show keyboard shortcuts"}
+      </button>
+      {shown && <p className="muted small hint-text">{children}</p>}
     </div>
   );
 }
@@ -860,12 +893,24 @@ export function OptionList({
                 onClick={() => onCross(o.id)}
                 tabIndex={-1}
               >
-                {isCrossed ? "↺" : "✕"}
+                <StrikeLabel letter={o.letter} crossed={isCrossed} />
               </button>
             )}
           </div>
         );
       })}
     </div>
+  );
+}
+
+/** What the cross-out button shows: ✕ (or ↺ to restore) beside the option's letter, so you can tell which one it acts on. */
+export function StrikeLabel({ letter, crossed }: { letter: string; crossed: boolean }) {
+  return (
+    <>
+      <span aria-hidden>{crossed ? "↺" : "✕"}</span>
+      <span className="strike-letter" aria-hidden>
+        {letter}
+      </span>
+    </>
   );
 }
