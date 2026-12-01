@@ -17,7 +17,9 @@ TestEd keeps each course's questions as JSON in `courses/<course-id>/questions/*
 | "Fix the flagged questions" | **Fix flags** |
 | New course / exam / content split | **Course setup** |
 
-Always finish with: `npm run validate -- <course>` → 0 errors, warnings fixed or explained → `npm run import -- <course>` → tell the user what changed (they reload the bank in the app or restart it). Commit only when the user asks.
+Always finish with: `npm run validate -- <course>` → 0 errors, warnings fixed or explained → `npm run deploy` (copies `courses/` to the server in `.deploy.json` and restarts it, which imports the banks) → tell the user what changed (they reload the page). Commit only when the user asks.
+
+**The study history lives on the server**, not in this Mac's `data/tester.db` (that copy is stale). Run reports against it with `npm run remote -- report <course> …` wherever this skill says `npm run report`. If `.deploy.json` is missing, the user is running locally: use `npm run report` and `npm run import` instead.
 
 ## Course setup (`courses/<id>/course.json`)
 
@@ -28,7 +30,7 @@ Always finish with: `npm run validate -- <course>` → 0 errors, warnings fixed 
 
 ## Seed a unit
 
-1. Set the unit's `status` and `source` in `course.json`. Run `npm run report -- <course> --unit <id>` to see what already exists.
+1. Set the unit's `status` and `source` in `course.json`. Run `npm run remote -- report <course> --unit <id>` to see what already exists.
 2. Read the PDF with the Read tool **without** `pages` (poppler isn't installed; `pages` fails). Slide images hold testable content (charts, tables, which heading a topic is under).
 3. Write `questions/<YYYY-MM-DD>-<unit>.json`: `batch` = file name without `.json`, `seeding: [{ "unit", "coverage": "slides 1–N", "skipped": [{ "ref": "slide 1", "why": "title" }, …] }]` (list every slide or section you deliberately left without questions, such as title, agenda, video, references, so the app's coverage check doesn't flag them; for a section-based source such as a web reading, also add `"parts"`: every section heading in order), new `concepts`, and questions. For several units, delegate one agent per unit in parallel; each writes only its own file (brief them with the rules below and the L15 pilot file as the style model).
 4. Concepts: `<unit>.<kebab-name>`, one-line `summary`, `related`. Cover every testable slide evenly (~15–28 per lecture); skip title/agenda/divider/video/resource slides.
@@ -39,7 +41,7 @@ Always finish with: `npm run validate -- <course>` → 0 errors, warnings fixed 
 
 ## Top up
 
-Run `npm run report -- <course> [--exam <id>] [--since YYYY-MM-DD]` and write a new batch `questions/<date>-topup.json` (questions only; `concepts` only if new) that:
+Run `npm run remote -- report <course> [--exam <id>] [--since YYYY-MM-DD]` and write a new batch `questions/<date>-topup.json` (questions only; `concepts` only if new) that:
 - adds new MCQ versions, at angles not yet used, for **needs new versions** concepts;
 - adds versions from fresh angles for **confident misses**, **weakest by exam-day recall**, and **questions most often missed** (check those questions for ambiguity first; a question everyone misses may be the problem);
 - fills **gaps in the bank** (concepts with < 2 MCQ versions or no recall prompt) and anything **released but not seeded**;

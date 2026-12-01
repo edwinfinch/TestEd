@@ -1,6 +1,6 @@
 {
   "name": "tested",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "description": "Local practice-testing app: question bank, spaced retrieval, short feedback after each question.",
@@ -12,7 +12,12 @@
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --import tsx --test tests/*.test.ts",
     "report": "node --disable-warning=ExperimentalWarning --import tsx scripts/report.ts",
-    "export": "node --disable-warning=ExperimentalWarning --import tsx scripts/export.ts"
+    "export": "node --disable-warning=ExperimentalWarning --import tsx scripts/export.ts",
+    "merge-db": "node --disable-warning=ExperimentalWarning --import tsx scripts/merge-db.ts",
+    "set-password": "node --disable-warning=ExperimentalWarning --import tsx scripts/set-password.ts",
+    "deploy": "node --disable-warning=ExperimentalWarning --import tsx scripts/deploy.ts",
+    "remote": "node --disable-warning=ExperimentalWarning --import tsx scripts/remote.ts",
+    "backup": "node --disable-warning=ExperimentalWarning --import tsx scripts/backup.ts"
   },
   "dependencies": {
     "@hono/node-server": "^2.1.11",
@@ -20,6 +25,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "ts-fsrs": "^6.0.1",
+    "tsx": "^4.23.15",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -28,7 +34,6 @@
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "concurrently": "^10.0.7",
-    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vite": "^8.3.8"
   }

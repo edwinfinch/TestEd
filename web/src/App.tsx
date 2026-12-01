@@ -50,6 +50,11 @@ export function App() {
             Test<span className="brand-ed">Ed</span>
           </span>
         </a>
+        {!["localhost", "127.0.0.1"].includes(window.location.hostname) && (
+          <a className="signout small muted" href="/logout">
+            Sign out
+          </a>
+        )}
       </header>
       <main>
         {route.view === "home" && <Home />}

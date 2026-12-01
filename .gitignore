@@ -7,3 +7,7 @@ web/dist/
 # Course content (question banks written from lecture slides and readings) stays on this Mac only.
 courses/*
 !courses/README.md
+
+# Where the app is deployed (server details stay off GitHub), and per-course source fingerprints.
+.deploy.json
+courses/*/.sources.json

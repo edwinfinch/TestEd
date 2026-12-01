@@ -1,7 +1,9 @@
 // Coverage check: which slides, pages or sections of each unit's source have questions citing them,
 // so gaps in the question bank are visible instead of taken on trust.
 import fs from "node:fs";
-import type { DB } from "./db.ts";
+import path from "node:path";
+import { COURSES_DIR, type DB } from "./db.ts";
+import { readManifest } from "../shared/sources.ts";
 import type { Course, Exam, Source } from "../shared/schema.ts";
 import { isTestedIn, unitSourcePath } from "../shared/validate.ts";
 
@@ -48,12 +50,11 @@ export interface ParsedRef {
 
 export function parseRef(ref: string): ParsedRef {
   const r: ParsedRef = { slides: [], pages: [], sections: [], sub: null };
-  const slide = ref.match(/\bslides?\s+([\d\s,–—\-&]+(?:\s*and\s*[\d\s,–—\-]+)*)/i);
-  if (slide) r.slides = parseNumbers(slide[1]);
-  const page = ref.match(/\bpp?\.\s*([\d\s,–—\-]+)(?:\s*\(([^)]+)\))?/i);
-  if (page) {
-    r.pages = parseNumbers(page[1]);
-    r.sub = page[2]?.trim() ?? null;
+  // A ref can name several places ("p. 1; p. 18", "slides 3, 7 and slide 12"): read them all.
+  for (const m of ref.matchAll(/\bslides?\s+([\d\s,–—\-&]+(?:\s*and\s*[\d\s,–—\-]+)*)/gi)) r.slides.push(...parseNumbers(m[1]));
+  for (const m of ref.matchAll(/\bpp?\.\s*([\d\s,–—\-]+)(?:\s*\(([^)]+)\))?/gi)) {
+    r.pages.push(...parseNumbers(m[1]));
+    r.sub ??= m[2]?.trim() ?? null;
   }
   for (const m of ref.matchAll(/section\s+["“]([^"”]+)["”]/gi)) r.sections.push(m[1].trim());
   return r;
@@ -122,7 +123,7 @@ export function coverageFor(db: DB, course: Course, exam: Exam): UnitCoverage[] 
     if (mode === "slides" || mode === "pages") {
       const src = unitSourcePath(course, u);
       const fromSeeding = Math.max(0, ...seeds.flatMap((s) => (s.coverage?.match(/(?:slides?|pp?\.)\s*\d+\s*[–—-]\s*(\d+)/i) ?? []).slice(1).map(Number)));
-      total = (src && src.toLowerCase().endsWith(".pdf") ? pdfPageCount(src) : null) ?? (fromSeeding || null);
+      total = (src && src.toLowerCase().endsWith(".pdf") ? pdfPageCount(src) : null) ?? readManifest(path.join(COURSES_DIR, course.id))[u.id]?.pages ?? (fromSeeding || null);
       for (const { p, format } of refs) {
         for (const n of mode === "slides" ? p.slides : p.pages) bump(parts, String(n), format);
         if (p.sub) bump(subs, p.sub, format);

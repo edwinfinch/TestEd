@@ -4,7 +4,8 @@ import path from "node:path";
 import { serve } from "@hono/node-server";
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
-import { openDb, ROOT } from "./db.ts";
+import { DEFAULT_DB_PATH, openDb, ROOT } from "./db.ts";
+import { installAuth, LOGIN_ENABLED } from "./auth.ts";
 import { changedSources, importAll, type ImportResult } from "./importer.ts";
 import { ensureReviewState } from "./scheduler.ts";
 import { exportTypedAnswers } from "./report.ts";
@@ -13,7 +14,7 @@ import { createMock, discardMock, mockPaper, setGoal, submitMock } from "./sessi
 import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
-const db = openDb(process.env.TESTER_DB);
+const db = openDb(DEFAULT_DB_PATH);
 
 let lastImport: { at: string; results: ImportResult[] } = { at: new Date().toISOString(), results: importAll(db) };
 const describeImport = () => ({
@@ -35,8 +36,13 @@ const app = new Hono();
 app.onError((err, c) => {
   if (err instanceof UserError) return c.json({ error: err.message }, 400);
   console.error(err);
-  return c.json({ error: "Something went wrong on the server. Check the terminal for details." }, 500);
+  return c.json({ error: LOGIN_ENABLED ? "Something went wrong on the server." : "Something went wrong on the server. Check the terminal for details." }, 500);
 });
+
+if (LOGIN_ENABLED) {
+  installAuth(app, path.dirname(DEFAULT_DB_PATH));
+  console.log("[auth] login required");
+}
 
 const id = (s: string) => {
   const n = Number(s);

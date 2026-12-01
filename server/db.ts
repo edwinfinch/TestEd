@@ -8,7 +8,8 @@ export type DB = DatabaseSync;
 
 export const ROOT = path.resolve(import.meta.dirname, "..");
 export const COURSES_DIR = process.env.TESTER_COURSES ? path.resolve(process.env.TESTER_COURSES) : path.join(ROOT, "courses");
-export const DEFAULT_DB_PATH = path.join(ROOT, "data", "tester.db");
+// On a server, TESTER_DB points at a data folder outside the app folder, so deploys never touch it.
+export const DEFAULT_DB_PATH = process.env.TESTER_DB ? path.resolve(process.env.TESTER_DB) : path.join(ROOT, "data", "tester.db");
 
 // Append-only list of migrations. Never edit one that has shipped; add a new one.
 const MIGRATIONS: string[] = [

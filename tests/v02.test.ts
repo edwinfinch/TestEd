@@ -73,6 +73,7 @@ test("source refs parse into slide, page and section numbers", () => {
   assert.deepEqual(p.pages, [3, 4]);
   assert.equal(p.sub, "Love and the Internet");
   assert.deepEqual(parseRef('section "The Question of Measurement"').sections, ["The Question of Measurement"]);
+  assert.deepEqual(parseRef("p. 1 (Intro); p. 18").pages, [1, 18]);
 });
 
 test("coverage lists slides and sections without questions, minus ones skipped on purpose", () => {

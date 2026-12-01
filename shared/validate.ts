@@ -1,5 +1,6 @@
 // Loads a course folder (course.json + questions/*.json) and checks it.
 // Used by `npm run validate`, `npm run import`, and the server's import.
+import { readManifest } from "./sources.ts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -97,7 +98,7 @@ export function validateCourse(dir: string): ValidationResult {
     if (units.has(u.id)) err("course.json", `unit "${u.id}" is listed twice`);
     units.set(u.id, u);
     const src = unitSourcePath(course, u);
-    if (src && !fs.existsSync(src)) warn(`course.json → unit ${u.id}`, `source file not found: ${src}`);
+    if (src && !fs.existsSync(src) && !readManifest(dir)[u.id]) warn(`course.json → unit ${u.id}`, `source file not found: ${src}`);
   }
   const kinds = new Set(course.units.map((u) => u.kind));
   const examIds = new Set<string>();

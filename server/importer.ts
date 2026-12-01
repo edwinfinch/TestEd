@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { Issue } from "../formats/types.ts";
 import { unitSourcePath, validateCourse, type Stats } from "../shared/validate.ts";
+import { readManifest } from "../shared/sources.ts";
 import { COURSES_DIR, now, transaction, type DB } from "./db.ts";
 
 export interface ImportResult {
@@ -26,7 +27,7 @@ export interface ImportResult {
   };
 }
 
-const sha = (s: string | Buffer) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
+export const sha = (s: string | Buffer) => crypto.createHash("sha256").update(s).digest("hex").slice(0, 16);
 
 export function importCourse(db: DB, dir: string): ImportResult {
   const v = validateCourse(dir);
@@ -145,7 +146,7 @@ export function importCourse(db: DB, dir: string): ImportResult {
       for (const s of b.seeding ?? []) {
         const unit = course.units.find((u) => u.id === s.unit)!;
         const src = unitSourcePath(course, unit);
-        const hash = src && fs.existsSync(src) ? sha(fs.readFileSync(src)) : null;
+        const hash = src && fs.existsSync(src) ? sha(fs.readFileSync(src)) : (readManifest(dir)[s.unit]?.sha ?? null);
         const detail = s.parts || s.skipped ? JSON.stringify({ parts: s.parts, skipped: s.skipped }) : null;
         changes.seedingsRecorded += Number(insSeeding.run(course.id, s.unit, b.batch, hash, s.coverage, detail, t).changes);
       }
@@ -180,8 +181,9 @@ export function changedSources(db: DB, courseId: string): string[] {
   for (const { unit_id, source_hash } of latest) {
     const unit = course.units.find((u: { id: string }) => u.id === unit_id);
     const src = unit && unitSourcePath(course, unit);
-    if (!src || !fs.existsSync(src) || !source_hash) continue;
-    if (sha(fs.readFileSync(src)) !== source_hash) out.push(unit_id);
+    if (!src || !source_hash) continue;
+    const current = fs.existsSync(src) ? sha(fs.readFileSync(src)) : readManifest(path.join(COURSES_DIR, courseId))[unit_id]?.sha;
+    if (current && current !== source_hash) out.push(unit_id);
   }
   return out;
 }

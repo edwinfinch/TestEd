@@ -20,6 +20,18 @@
         "start"
       ],
       "port": 4318
+    },
+    {
+      "name": "tested-login",
+      "runtimeExecutable": "/usr/bin/env",
+      "runtimeArgs": [
+        "TESTER_DB=/private/tmp/claude-501/-Users-edwin-Documents-Waterloo-TestEd/85533971-dea0-46d5-8004-e3834fb0ca38/scratchpad/login/tester.db",
+        "TESTED_LOGIN=1",
+        "PORT=4319",
+        "npm",
+        "start"
+      ],
+      "port": 4319
     }
   ]
 }

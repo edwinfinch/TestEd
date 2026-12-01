@@ -35,6 +35,8 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
     body: body ? JSON.stringify(body) : undefined,
   });
   const data = await res.json().catch(() => ({ error: `Server error (${res.status})` }));
+  // Signed out on the server (cookie expired or password changed): go to the sign-in page.
+  if (res.status === 401 && data.signedOut) window.location.assign("/login");
   if (!res.ok) throw new Error(data.error ?? `Server error (${res.status})`);
   return data as T;
 }

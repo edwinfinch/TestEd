@@ -46,6 +46,40 @@ To try the schedule on a different day without waiting:
 TESTED_NOW=2026-12-01T09:00 npm start
 ```
 
+## Studying on two computers
+
+Your study history lives in `data/tester.db`. If you studied on two computers without syncing, copy the other computer's `data/tester.db` (and `tester.db-wal` if there is one) over, quit the app, and run:
+
+```
+npm run merge-db -- <path to the other tester.db> --dry-run   # see what would change
+npm run merge-db -- <path to the other tester.db>
+```
+
+Sessions, answers, flags, memory hooks and grade goals from both copies are combined without duplicates, and the review schedule is rebuilt from all answers in time order. This copy is backed up to `data/backups/` first, and merging the same file twice changes nothing. Course content comes from this computer's `courses/` files. Afterwards, copy the merged `data/tester.db` and `courses/` back to the other computer before studying there again.
+
+## Running on a server
+
+TestEd can run on a small Linux server (Node 24 with PM2, behind nginx) so every computer and phone uses one copy of your study history. On the server it requires a password. Course PDFs stay on your Mac; deploys send the question banks plus each source's fingerprint and page count.
+
+Put the server details in `.deploy.json` (kept out of Git):
+
+```json
+{ "host": "user@server", "port": 22, "identity": "~/.ssh/key", "dir": "/var/www/practice",
+  "dataDir": "/home/user/practice-data", "nodeBin": "/home/user/.nvm/versions/node/v24.x/bin",
+  "appPort": 4317, "url": "https://practice.example.com" }
+```
+
+```bash
+npm run deploy -- --upload-db     # first time: app, courses and this Mac's database
+npm run remote -- set-password    # choose the sign-in password (typed on the server)
+npm run deploy                    # after seeding new content or changing the app
+npm run remote -- report psych-257
+npm run remote -- logs
+npm run backup                    # copy a snapshot of the server's database to data/backups/server/
+```
+
+The database, password hash and nightly backups (14 kept) live in `dataDir`, which deploys never touch. `deploy/nginx-site.conf` is the nginx site; install it once with sudo and run `certbot --nginx -d <domain>` for HTTPS. To fold in history from another copy of the database: `npm run remote -- merge-db <file>`.
+
 ## Development
 
 ```bash

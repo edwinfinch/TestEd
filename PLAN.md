@@ -493,7 +493,15 @@ As built:
 - Crossed-out options are saved on hand-in (`settings_json.crossed`) and shown on the marked paper. Not-sure answers get an amber stripe and tag. Links to wrong and not-sure questions sit in the results box and in a floating summary (side rail on wide screens, top bar on narrow ones).
 - The ✕ cross-out button shows the option's letter; keyboard shortcuts are folded behind "Show keyboard shortcuts"; more space above the typed-answer verdict.
 
-**Later, not planned yet:** more question formats, Claude grading typed answers through the API, hosting for phone use.
+**v0.4 (built 2026-12-01):**
+- Runs on a server (`npm run deploy`): app and `courses/` copied over rsync, PM2 process, nginx + Let's Encrypt in front. The database, password hash and nightly backups (14 kept) live in a data folder deploys never touch. `.deploy.json` holds the server details and stays out of Git.
+- Password sign-in when `TESTED_LOGIN=1`: scrypt hash in `auth.json` (`npm run set-password`, typed on the server), HMAC-signed cookie (180 days with "Remember this device", else 12 hours), 5 wrong guesses per address and 30 overall per 15 minutes, cross-site writes refused.
+- `npm run remote -- report|import|set-password|merge-db|export|logs|status` runs commands against the server's database; `npm run backup` pulls a snapshot to `data/backups/server/`.
+- Course PDFs stay on the Mac: deploys write `courses/<id>/.sources.json` (fingerprint and page count per source) so the server still spots changed slides and counts pages for the coverage check.
+- `npm run merge-db` merges a second copy of the database: study history unioned without duplicates, renumbered in time order, schedule rebuilt by replaying answers.
+- Coverage check counts every page or slide a source ref names ("p. 1; p. 18").
+
+**Later, not planned yet:** more question formats, Claude grading typed answers through the API.
 
 ### Timeline for PSYCH 257 Test 3 (Dec 7, 2026; 14 days from Nov 23)
 
