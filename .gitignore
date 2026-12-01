@@ -11,3 +11,4 @@ courses/*
 # Where the app is deployed (server details stay off GitHub), and per-course source fingerprints.
 .deploy.json
 courses/*/.sources.json
+VERSION.json

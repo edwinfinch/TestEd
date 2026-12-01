@@ -17,7 +17,7 @@ TestEd keeps each course's questions as JSON in `courses/<course-id>/questions/*
 | "Fix the flagged questions" | **Fix flags** |
 | New course / exam / content split | **Course setup** |
 
-Always finish with: `npm run validate -- <course>` → 0 errors, warnings fixed or explained → `npm run deploy` (copies `courses/` to the server in `.deploy.json` and restarts it, which imports the banks) → tell the user what changed (they reload the page). Commit only when the user asks.
+Always finish with: `npm run validate -- <course>` → 0 errors, warnings fixed or explained → `npm run deploy` (copies `courses/` to the server in `.deploy.json` with `main`'s committed code and restarts it, which imports the banks; works from any branch) → tell the user what changed (they reload the page). Commit only when the user asks.
 
 **The study history lives on the server**, not in this Mac's `data/tester.db` (that copy is stale). Run reports against it with `npm run remote -- report <course> …` wherever this skill says `npm run report`. If `.deploy.json` is missing, the user is running locally: use `npm run report` and `npm run import` instead.
 

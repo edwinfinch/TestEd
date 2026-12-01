@@ -2,7 +2,7 @@ import type { MyHook } from "../../server/hooks.ts";
 import type { mockPaper } from "../../server/sessions.ts";
 import type { answer, currentItem, overview, progressFor, revealRecall, reviewAttempt, summary } from "../../server/sessions.ts";
 
-export type Overview = { courses: ReturnType<typeof overview>; import: ImportStatus };
+export type Overview = { courses: ReturnType<typeof overview>; import: ImportStatus; app: { version: string; commit: string | null; deployedAt: string | null } };
 export type CourseInfo = Overview["courses"][number];
 export type ExamInfo = CourseInfo["exams"][number];
 export type Current = ReturnType<typeof currentItem>;

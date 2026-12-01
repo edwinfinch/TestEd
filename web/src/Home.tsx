@@ -374,6 +374,7 @@ export function Home() {
         <span className="muted small">
           Last loaded {new Date(data.import.at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}
           {course && course.openFlags > 0 && ` · ${plural(course.openFlags, "flagged question")} waiting for a fix`}
+          {data.app && ` · TestEd ${data.app.version}`}
         </span>
       </footer>
     </div>

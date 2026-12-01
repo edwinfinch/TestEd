@@ -14,6 +14,11 @@ import { createMock, discardMock, mockPaper, setGoal, submitMock } from "./sessi
 import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
+if (!process.env.TESTER_DB && fs.existsSync(path.join(ROOT, ".deploy.json"))) {
+  const url = JSON.parse(fs.readFileSync(path.join(ROOT, ".deploy.json"), "utf8")).url ?? "the server";
+  console.warn(`\n⚠  Your real study history is on ${url}. This local copy (data/tester.db) isn't it.`);
+  console.warn("   To try changes with your real data, use: npm run dev:live\n");
+}
 const db = openDb(DEFAULT_DB_PATH);
 
 let lastImport: { at: string; results: ImportResult[] } = { at: new Date().toISOString(), results: importAll(db) };
@@ -50,7 +55,16 @@ const id = (s: string) => {
   return n;
 };
 
-app.get("/api/overview", (c) => c.json({ courses: overview(db, (cid) => changedSources(db, cid)), import: describeImport() }));
+// Which build is running: written by npm run deploy; "local" when run from a checkout.
+const appVersion = (() => {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(ROOT, "VERSION.json"), "utf8")) as { version: string; commit: string; deployedAt: string };
+  } catch {
+    return { version: `v${JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version} (local)`, commit: null, deployedAt: null };
+  }
+})();
+
+app.get("/api/overview", (c) => c.json({ courses: overview(db, (cid) => changedSources(db, cid)), import: describeImport(), app: appVersion }));
 
 app.get("/api/progress/:course/:exam", (c) => c.json(progressFor(db, c.req.param("course"), c.req.param("exam"))));
 

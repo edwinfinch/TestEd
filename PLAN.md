@@ -501,6 +501,8 @@ As built:
 - `npm run merge-db` merges a second copy of the database: study history unioned without duplicates, renumbered in time order, schedule rebuilt by replaying answers.
 - Coverage check counts every page or slide a source ref names ("p. 1; p. 18").
 
+**v0.4.1 (2026-12-01), development flow:** `npm run deploy` ships a clean, tested export of `main` (or `--ref <tag>` to roll back) with the working `courses/`, snapshots the server database first (last 5 kept), and stamps `VERSION.json` (shown in the home footer). `npm run dev:live` runs the dev servers on a fresh snapshot of the server's data. Running locally against `data/tester.db` warns that it isn't the real history; the old local copy is retired to `data/backups/`.
+
 **Later, not planned yet:** more question formats, Claude grading typed answers through the API.
 
 ### Timeline for PSYCH 257 Test 3 (Dec 7, 2026; 14 days from Nov 23)

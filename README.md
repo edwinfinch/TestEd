@@ -72,18 +72,26 @@ Put the server details in `.deploy.json` (kept out of Git):
 ```bash
 npm run deploy -- --upload-db     # first time: app, courses and this Mac's database
 npm run remote -- set-password    # choose the sign-in password (typed on the server)
-npm run deploy                    # after seeding new content or changing the app
+npm run deploy                    # ship main's code and your current courses/
+npm run deploy -- --ref v0.4.0    # roll back to an earlier tag
 npm run remote -- report psych-257
 npm run remote -- logs
 npm run backup                    # copy a snapshot of the server's database to data/backups/server/
 ```
 
+A deploy always ships a clean export of `main`, type-checked and tested first, so branches and uncommitted edits never go live; question banks come from your `courses/` folder, so seeding can be deployed from any branch. Each deploy snapshots the server's database first (`backups/predeploy-*.db`, last 5 kept), and the home screen footer shows which version is running.
+
 The database, password hash and nightly backups (14 kept) live in `dataDir`, which deploys never touch. `deploy/nginx-site.conf` is the nginx site; install it once with sudo and run `certbot --nginx -d <domain>` for HTTPS. To fold in history from another copy of the database: `npm run remote -- merge-db <file>`.
 
 ## Development
 
+Each new version: a branch → `npm run dev:live` to try it → tests → merge into `main` and tag → `npm run deploy`.
+
 ```bash
-npm run dev        # API on :4317 with reload, UI on :5173 with hot reload
+npm run dev:live   # fresh snapshot of the server's data, then the dev servers on a scratch copy of it
+npm run dev        # API on :4317 with reload, UI on :5173 with hot reload (data/tester.db)
 npm test           # core tests
 npm run typecheck
 ```
+
+When the app is deployed, `data/tester.db` on your Mac is not your study history; `npm start` and `npm run dev` say so. Nothing done under `dev:live` reaches the server.

@@ -2,6 +2,15 @@
   "version": "0.0.1",
   "configurations": [
     {
+      "name": "tested-live",
+      "runtimeExecutable": "npm",
+      "runtimeArgs": [
+        "run",
+        "dev:live"
+      ],
+      "port": 5173
+    },
+    {
       "name": "tested",
       "runtimeExecutable": "npm",
       "runtimeArgs": [
