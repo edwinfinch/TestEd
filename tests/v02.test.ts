@@ -223,3 +223,67 @@ test("options crossed out on a mock are kept on the marked paper", () => {
   assert.deepEqual(marked.items[2].marked!.crossed, []);
   assert.deepEqual(mockPaper(db, sessionId).items[1].marked!.crossed, ["b"]); // survives a reload
 });
+
+test("timed study keeps serving questions until the time is up, then ends after the question on screen", () => {
+  const db = setup();
+  const t0 = new Date(2030, 2, 1, 10, 0, 0).getTime();
+  setClock(new Date(t0));
+  const s = createSession(db, { courseId: "v02", examId: "x", size: 0, kind: "daily", minutes: 10 });
+  assert.equal(s.minutes, 10);
+  let answered = 0;
+  let t = t0;
+  for (;;) {
+    const cur = currentItem(db, s.sessionId);
+    if (cur.done) break;
+    assert.ok(cur.timer && cur.timer.minutes === 10);
+    t += 9_000; // 9 s per question → about 67 questions in 10 minutes, more than the 25 concepts
+    setClock(new Date(t));
+    answer(db, s.sessionId, { questionId: cur.questionId, response: "b", confidence: "sure" });
+    answered++;
+    assert.ok(answered < 200, "the session should end");
+  }
+  // It ran past the first chunk of 20 and stopped at the time limit.
+  assert.ok(answered > 25, `answered ${answered}`);
+  assert.ok(t >= t0 + 10 * 60_000 && t < t0 + 10 * 60_000 + 9_000, "ended right after the limit");
+  const row = db.prepare("SELECT ended_at FROM sessions WHERE id = ?").get(s.sessionId) as { ended_at: string | null };
+  assert.ok(row.ended_at);
+});
+
+test("a timed session lets you finish the question on screen when time runs out", () => {
+  const db = setup();
+  const t0 = new Date(2030, 2, 1, 10, 0, 0).getTime();
+  setClock(new Date(t0));
+  const s = createSession(db, { courseId: "v02", examId: "x", size: 0, kind: "daily", minutes: 1 });
+  const cur = currentItem(db, s.sessionId);
+  assert.equal(cur.done, false);
+  if (cur.done) return;
+  setClock(new Date(t0 + 5 * 60_000)); // wandered off; came back after the limit
+  const again = currentItem(db, s.sessionId);
+  assert.equal(again.done, false); // the same question is still there to answer
+  answer(db, s.sessionId, { questionId: cur.questionId, response: "b", confidence: "sure" });
+  assert.equal(currentItem(db, s.sessionId).done, true);
+  assert.throws(() => createSession(db, { courseId: "v02", examId: "x", size: 0, kind: "daily", minutes: 0 }));
+});
+
+test("the progress page lists every handed-in mock with its score and how long it took", () => {
+  const db = setup();
+  const t0 = new Date(2030, 2, 1, 10, 0, 0).getTime();
+  const sit = (start: number, minutes: number, right: number) => {
+    setClock(new Date(start));
+    const m = createMock(db, "v02", "x", 10);
+    const paper = mockPaper(db, m.sessionId);
+    setClock(new Date(start + minutes * 60_000));
+    submitMock(db, m.sessionId, paper.items.map((it, i) => ({ questionId: it.questionId, response: i < right ? "b" : "a" })));
+    return m.sessionId;
+  };
+  sit(t0, 20, 6);
+  sit(t0 + 86_400_000, 15, 8);
+  setClock(new Date(t0 + 2 * 86_400_000));
+  createMock(db, "v02", "x", 10); // started, not handed in: not listed
+  const h = progressFor(db, "v02", "x").mocks;
+  assert.equal(h.length, 2);
+  assert.deepEqual(h.map((m) => [m.correct, m.total]), [[6, 10], [8, 10]]);
+  assert.ok(Math.abs(h[0].durationMs - 20 * 60_000) < 1000);
+  assert.ok(Math.abs(h[1].durationMs - 15 * 60_000) < 1000);
+  assert.equal(h[1].pct, 0.8);
+});

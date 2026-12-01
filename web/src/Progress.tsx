@@ -5,20 +5,6 @@ import { durationText, pctText } from "./Home.tsx";
 
 const TARGET = 0.9;
 
-function Meter({ value, label }: { value: number | null; label: string }) {
-  const v = value ?? 0;
-  const tone = value == null ? "none" : v >= TARGET ? "good" : v >= 0.7 ? "ok" : "low";
-  return (
-    <div className="meter" title={`${label}: ${pctText(value)}`}>
-      <div className="meter-track">
-        <div className={`meter-fill tone-${tone}`} style={{ width: `${Math.round(v * 100)}%` }} />
-        <div className="meter-target" style={{ left: `${TARGET * 100}%` }} />
-      </div>
-      <span className="meter-num">{pctText(value)}</span>
-    </div>
-  );
-}
-
 export function ProgressView({ courseId, examId }: { courseId: string; examId: string }) {
   const [p, setP] = useState<Progress | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +65,8 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
         {!p.complete && pending.length > 0 && ` Based on seeded content only: ${pending.map((u) => u.id).join(", ")} still to come.`}
       </p>
 
+      <MockHistory mocks={p.mocks} goal={p.goal} />
+
       <section className="section">
         <h2 className="label">By lecture</h2>
         <table className="progress-table">
@@ -86,8 +74,8 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
             <tr>
               <th>Lecture</th>
               <th className="num">Seen</th>
-              <th>Recall now</th>
-              <th>On exam day</th>
+              <th className="num">Recall now</th>
+              <th className="num">On exam day</th>
             </tr>
           </thead>
           <tbody>
@@ -98,8 +86,8 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
                   {u.dueNow > 0 && <span className="tag tag-retest">{u.dueNow} due</span>}
                 </td>
                 <td className="num">{u.concepts ? `${u.seen}/${u.concepts}` : u.status}</td>
-                <td>{u.concepts ? <Meter value={u.recallNow} label="Recall now (seen concepts)" /> : null}</td>
-                <td>{u.concepts ? <Meter value={u.examRecall} label="Predicted on exam day" /> : null}</td>
+                <td className="num" title="Recall now, for the concepts you've seen">{u.concepts ? pctText(u.recallNow) : null}</td>
+                <td className="num" title="Predicted recall on exam day, counting unseen concepts as 0">{u.concepts ? pctText(u.examRecall) : null}</td>
               </tr>
             ))}
           </tbody>
@@ -219,6 +207,125 @@ function CoverageUnit({ u }: { u: UnitCov }) {
         <p className="muted small">
           Sections cited: {u.subsections.map((s) => `${s.label} (${s.mcq + s.recall})`).join(" · ")}
         </p>
+      )}
+    </div>
+  );
+}
+
+type Mock = Progress["mocks"][number];
+
+const dateText = (iso: string) => new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+
+/** Every handed-in mock exam: a score line over time (from two mocks on) and a table with the details. */
+function MockHistory({ mocks, goal }: { mocks: Mock[]; goal: number | null }) {
+  if (!mocks.length)
+    return (
+      <section className="section">
+        <h2 className="label">Mock exams</h2>
+        <p className="muted small">No mock exams handed in yet. Start one from the home screen; your scores will build up here.</p>
+      </section>
+    );
+  return (
+    <section className="section">
+      <h2 className="label">Mock exams</h2>
+      {mocks.length >= 2 && <ScoreChart mocks={mocks} goal={goal} />}
+      <table className="progress-table mock-table">
+        <thead>
+          <tr>
+            <th>Date</th>
+            <th className="num">Score</th>
+            <th className="num">Change</th>
+            <th className="num">Questions</th>
+            <th className="num">Time taken</th>
+            <th className="num hide-narrow">Not sure</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          {mocks
+            .map((m, i) => ({ m, prev: mocks[i - 1] }))
+            .reverse()
+            .map(({ m, prev }) => {
+              const change = prev ? Math.round(m.pct * 100) - Math.round(prev.pct * 100) : null;
+              return (
+                <tr key={m.sessionId}>
+                  <td>{dateText(m.endedAt)}</td>
+                  <td className="num">
+                    <strong>{pctText(m.pct)}</strong> <span className="muted small">{m.correct}/{m.total}</span>
+                  </td>
+                  <td className={`num ${change == null ? "muted" : change > 0 ? "up" : change < 0 ? "down" : "muted"}`}>
+                    {change == null ? "—" : change > 0 ? `▲ ${change}` : change < 0 ? `▼ ${-change}` : "±0"}
+                  </td>
+                  <td className="num">{m.total}</td>
+                  <td className="num" title={`${(m.durationMs / m.total / 1000).toFixed(0)} s per question`}>
+                    {durationText(m.durationMs)}
+                  </td>
+                  <td className="num hide-narrow">{m.unsure}</td>
+                  <td className="num">
+                    <a className="linkish small" href={`#/mock/${m.sessionId}`}>
+                      Review
+                    </a>
+                  </td>
+                </tr>
+              );
+            })}
+        </tbody>
+      </table>
+      <p className="muted small">Change is in percentage points from the mock before. Time taken runs from starting the paper to handing it in.</p>
+    </section>
+  );
+}
+
+/** Score (%) per mock, in the order taken, on a fixed 0–100% scale, with your goal as a dashed line. */
+function ScoreChart({ mocks, goal }: { mocks: Mock[]; goal: number | null }) {
+  const [hover, setHover] = useState<number | null>(null);
+  const W = 640, H = 170, L = 36, R = 16, T = 14, B = 26;
+  const x = (i: number) => L + (mocks.length === 1 ? (W - L - R) / 2 : (i * (W - L - R)) / (mocks.length - 1));
+  const y = (v: number) => T + (1 - v) * (H - T - B);
+  const path = mocks.map((m, i) => `${i ? "L" : "M"}${x(i).toFixed(1)},${y(m.pct).toFixed(1)}`).join(" ");
+  const h = hover != null ? mocks[hover] : null;
+  return (
+    <div className="score-chart">
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={`Mock exam scores: ${mocks.map((m) => `${dateText(m.endedAt)} ${pctText(m.pct)}`).join(", ")}`}>
+        {[0, 0.5, 1].map((v) => (
+          <g key={v}>
+            <line x1={L} x2={W - R} y1={y(v)} y2={y(v)} className="sc-grid" />
+            <text x={L - 8} y={y(v) + 4} className="sc-axis" textAnchor="end">
+              {v * 100}%
+            </text>
+          </g>
+        ))}
+        {goal != null && (
+          <g>
+            <line x1={L} x2={W - R} y1={y(goal)} y2={y(goal)} className="sc-goal" />
+            <text x={W - R} y={y(goal) - 5} className="sc-axis" textAnchor="end">
+              goal {pctText(goal)}
+            </text>
+          </g>
+        )}
+        <path d={path} className="sc-line" />
+        {mocks.map((m, i) => (
+          <g key={m.sessionId}>
+            <circle cx={x(i)} cy={y(m.pct)} r={hover === i ? 6 : 4.5} className="sc-dot" />
+            <text x={x(i)} y={H - 8} className="sc-axis" textAnchor="middle">
+              {dateText(m.endedAt)}
+            </text>
+            {/* A bigger, invisible hit target than the dot. */}
+            <circle cx={x(i)} cy={y(m.pct)} r={16} className="sc-hit" onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)} />
+          </g>
+        ))}
+        {/* The latest score, labelled directly. */}
+        <text x={x(mocks.length - 1)} y={y(mocks[mocks.length - 1].pct) - 11} className="sc-label" textAnchor="middle">
+          {pctText(mocks[mocks.length - 1].pct)}
+        </text>
+      </svg>
+      {h && hover != null && (
+        <div className="sc-tip" style={{ left: `${(x(hover) / W) * 100}%`, top: `${(y(h.pct) / H) * 100}%` }}>
+          <strong>{pctText(h.pct)}</strong> · {h.correct}/{h.total}
+          <div className="muted">
+            {dateText(h.endedAt)} · {durationText(h.durationMs)}
+          </div>
+        </div>
       )}
     </div>
   );

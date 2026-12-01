@@ -7,8 +7,8 @@ import { MyHooks } from "./MyHooks.tsx";
 import { BreakGate } from "./Break.tsx";
 import { StrikeLabel } from "./Session.tsx";
 
-const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
-type Answer = { response: string | null; unsure: boolean; crossed: string[] };
+import { StatementList } from "./Statements.tsx";
+type Answer = { response: string | null; unsure: boolean; crossed: string[]; ticked?: number[] }; // ticked: Roman-numeral statements you marked (a note to yourself)
 type Answers = Record<string, Answer>;
 const EMPTY: Answer = { response: null, unsure: false, crossed: [] };
 
@@ -29,7 +29,7 @@ function saveAnswers(id: number, a: Answers) {
   }
 }
 
-/** A mock exam: the whole paper on one scrollable page, in an exam-paper typeface, marked at the end. */
+/** A mock exam: the whole paper on one scrollable page, marked at the end. */
 export function MockExam({ sessionId }: { sessionId: number }) {
   const [paper, setPaper] = useState<MockPaper | null>(null);
   const [answers, setAnswers] = useState<Answers>(() => loadAnswers(sessionId));
@@ -354,7 +354,12 @@ function MockQuestion({
 }) {
   const p = item.presented;
   const m = item.marked;
-  const [open, setOpen] = useState(false);
+  // On the marked paper, explanations start open for the questions worth reviewing: wrong, blank or not sure.
+  const needsReview = !!m && (!m.correct || m.unsure);
+  const [open, setOpen] = useState(needsReview);
+  useEffect(() => {
+    if (needsReview) setOpen(true);
+  }, [needsReview]);
   const ref = useRef<HTMLLIElement>(null);
   const chosen = m ? (m.blank ? null : m.chosenOptionId) : answer.response;
   const state = (id: string) => (!m ? (chosen === id ? "selected" : "") : id === m.correctOptionId ? "correct" : id === chosen ? "wrong" : "");
@@ -368,13 +373,13 @@ function MockQuestion({
         {m?.unsure && <span className="unsure-tag">Not sure</span>}
       </div>
       {p.statements && (
-        <ol className="mock-statements">
-          {p.statements.map((s, i) => (
-            <li key={i}>
-              <span className="roman">{ROMAN[i]}.</span> <span dangerouslySetInnerHTML={md(s)} />
-            </li>
-          ))}
-        </ol>
+        <StatementList
+          statements={p.statements}
+          className="mock-statements"
+          ticked={answer.ticked ?? []}
+          disabled={!onAnswer}
+          onToggle={(i) => onAnswer?.((a) => ({ ...a, ticked: (a.ticked ?? []).includes(i) ? (a.ticked ?? []).filter((x) => x !== i) : [...(a.ticked ?? []), i] }))}
+        />
       )}
       <ul className="mock-options">
         {p.options.map((o) => {

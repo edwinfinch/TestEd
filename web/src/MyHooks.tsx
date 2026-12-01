@@ -51,7 +51,7 @@ export function MyHooks({ courseId, questionId }: { courseId: string; questionId
           <textarea
             ref={ref}
             className="recall-input hook-input"
-            rows={3}
+            rows={9}
             placeholder="A cue, image, rhyme or link to something you already know…"
             value={editing.text}
             onChange={(e) => setEditing({ ...editing, text: e.target.value })}

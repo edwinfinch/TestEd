@@ -248,24 +248,68 @@ export interface CreateOptions {
   size: number;
   kind?: SessionKind;
   units?: string[]; // focused / new material: which units
+  minutes?: number; // timed study: keep serving questions until this many minutes have passed
 }
 
+/** Questions are added to a timed session this many at a time, as it runs low. */
+export const TIMED_CHUNK = 20;
+
 export function createSession(db: DB, opts: CreateOptions) {
-  const { size } = opts;
   const kind: SessionKind = opts.kind ?? "daily";
   if (!SESSION_KINDS.includes(kind)) throw new UserError(`Unknown session type "${kind}".`);
+  const minutes = opts.minutes ?? null;
+  if (minutes != null && (!Number.isInteger(minutes) || minutes < 1 || minutes > 240)) throw new UserError("A timed session must be between 1 and 240 minutes.");
+  const size = minutes != null ? TIMED_CHUNK : opts.size;
   if (!Number.isInteger(size) || size < 1 || size > 200) throw new UserError("Session size must be between 1 and 200.");
   const course = loadCourse(db, opts.courseId);
   const exam = loadExam(course, opts.examId);
   const at = clock();
   const units = kind === "daily" ? undefined : opts.units;
-  const cands = loadCandidates(db, course, exam, at, units);
-  if (!cands.length)
+  if (!loadCandidates(db, course, exam, at, units).length)
     throw new UserError(units?.length ? "Those units have no questions yet." : "There are no questions for this exam's tested content yet. Seed a unit first.");
+  const { queue, counts } = buildQueue(db, course, exam, kind, size, units, at);
+  if (!queue.length) throw new UserError("You've already seen every concept in these units. Try focused study instead.");
+
+  const parts = [
+    counts.due && `${counts.due} due for review`,
+    counts.new && `${counts.new} new`,
+    counts.atRisk && `${counts.atRisk} at risk before the exam`,
+    counts.weak && `${counts.weak} weakest`,
+    counts.extra && `${counts.extra} extra practice`,
+    counts.repeat && `${counts.repeat} other versions`,
+  ].filter(Boolean);
+  if (counts.recall) parts.push(`${counts.recall} typed`);
+  const note =
+    minutes != null
+      ? `Timed study: ${minutes} minutes. Questions keep coming until the time is up; the question you're on when it runs out still counts. First up: ${parts.join(" · ")}.`
+      : `This session: ${parts.join(" · ")}.` + (queue.length < size ? ` Only ${queue.length} questions are available, so it's shorter than ${size}.` : "");
+  const startedAt = now();
+  const settings = {
+    requestedSize: minutes != null ? null : size, kind, units: units ?? null, counts,
+    ...(minutes != null ? { minutes, endsAt: new Date(new Date(startedAt).getTime() + minutes * 60_000).toISOString() } : {}),
+  };
+  const res = db
+    .prepare(
+      `INSERT INTO sessions (course_id, exam_id, kind, size, settings_json, queue_json, position, started_at)
+       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+    )
+    .run(course.id, exam.id, kind, queue.length, JSON.stringify(settings), JSON.stringify(queue), startedAt);
+  return { sessionId: Number(res.lastInsertRowid), size: queue.length, note, counts, minutes };
+}
+
+/**
+ * Choose a session's questions. `exclude` (concepts already in a timed session) and `usedQuestions`
+ * let a timed session top itself up with concepts and versions it hasn't shown yet.
+ */
+function buildQueue(
+  db: DB, course: Course, exam: Exam, kind: SessionKind, size: number, units: string[] | undefined, at: Date,
+  exclude: Set<string> = new Set(), usedQuestions: Set<string> = new Set(),
+) {
+  const cands = loadCandidates(db, course, exam, at, units).filter((c) => !exclude.has(c.conceptId));
 
   const shares = Object.fromEntries([...new Set(cands.map((c) => c.kind))].map((k) => [k, exam.contentMix[k] ?? 0]));
   const items: QueueItem[] = [];
-  const used = new Set<string>();
+  const used = new Set<string>(usedQuestions);
   const picked = new Map<string, Candidate>();
   const take = (c: Candidate) => {
     if (picked.has(c.conceptId)) return false;
@@ -309,7 +353,6 @@ export function createSession(db: DB, opts: CreateOptions) {
     stage("new", unseen);
   } else {
     stage("new", unseen);
-    if (!items.length) throw new UserError("You've already seen every concept in these units. Try focused study instead.");
   }
 
   // Fewer concepts than the session size: add other versions of the chosen concepts, still by the mix.
@@ -352,26 +395,7 @@ export function createSession(db: DB, opts: CreateOptions) {
     }
   }
 
-  const queue = interleave(items.slice(0, size));
-  const parts = [
-    counts.due && `${counts.due} due for review`,
-    counts.new && `${counts.new} new`,
-    counts.atRisk && `${counts.atRisk} at risk before the exam`,
-    counts.weak && `${counts.weak} weakest`,
-    counts.extra && `${counts.extra} extra practice`,
-    counts.repeat && `${counts.repeat} other versions`,
-  ].filter(Boolean);
-  if (counts.recall) parts.push(`${counts.recall} typed`);
-  const note =
-    `This session: ${parts.join(" · ")}.` +
-    (queue.length < size ? ` Only ${queue.length} questions are available, so it's shorter than ${size}.` : "");
-  const res = db
-    .prepare(
-      `INSERT INTO sessions (course_id, exam_id, kind, size, settings_json, queue_json, position, started_at)
-       VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
-    )
-    .run(course.id, exam.id, kind, size, JSON.stringify({ requestedSize: size, kind, units: units ?? null, counts }), JSON.stringify(queue), now());
-  return { sessionId: Number(res.lastInsertRowid), size: queue.length, note, counts };
+  return { queue: interleave(items.slice(0, size)), counts };
 }
 
 // ---------- serve & answer ----------
@@ -380,6 +404,7 @@ interface SessionRow {
   id: number;
   course_id: string;
   exam_id: string;
+  settings_json: string;
   queue_json: string;
   position: number;
   started_at: string;
@@ -400,9 +425,50 @@ function loadQuestion(db: DB, courseId: string, questionId: string) {
   return { q: JSON.parse(r.payload_json), format: getFormat(r.format) };
 }
 
+interface TimedSettings {
+  kind: SessionKind;
+  units: string[] | null;
+  minutes?: number;
+  endsAt?: string;
+}
+
+/** A timed session's clock, or null for a session with a fixed number of questions. */
+function timerOf(row: SessionRow) {
+  const s = JSON.parse(row.settings_json ?? "{}") as TimedSettings;
+  return s.minutes && s.endsAt ? { minutes: s.minutes, endsAt: s.endsAt, settings: s } : null;
+}
+
 export function currentItem(db: DB, sessionId: number) {
   const { row, queue } = loadSession(db, sessionId);
-  if (row.ended_at || row.position >= queue.length) return { done: true as const, sessionId };
+  if (row.ended_at) return { done: true as const, sessionId };
+  const timer = timerOf(row);
+  if (timer) {
+    const next = queue[row.position];
+    // Time's up: finish the question already on screen, but don't start another.
+    if (clock() >= new Date(timer.endsAt) && !next?.presented) {
+      endSession(db, sessionId);
+      return { done: true as const, sessionId };
+    }
+    // Running low: add more questions, preferring concepts and versions this session hasn't shown.
+    if (queue.length - row.position <= 2) {
+      const course = loadCourse(db, row.course_id);
+      const exam = loadExam(course, row.exam_id);
+      const units = timer.settings.units ?? undefined;
+      const inQueue = new Set(queue.map((i) => i.conceptId));
+      const usedQ = new Set(queue.map((i) => i.questionId));
+      let more = buildQueue(db, course, exam, timer.settings.kind, TIMED_CHUNK, units, clock(), inQueue, usedQ).queue;
+      if (!more.length && timer.settings.kind !== "new") more = buildQueue(db, course, exam, timer.settings.kind, TIMED_CHUNK, units, clock(), new Set(), usedQ).queue;
+      if (!more.length && timer.settings.kind !== "new") more = buildQueue(db, course, exam, timer.settings.kind, TIMED_CHUNK, units, clock()).queue;
+      if (more.length) {
+        queue.push(...more);
+        db.prepare("UPDATE sessions SET queue_json = ?, size = ? WHERE id = ?").run(JSON.stringify(queue), queue.length, sessionId);
+      }
+    }
+  }
+  if (row.position >= queue.length) {
+    if (timer) endSession(db, sessionId); // nothing left to ask (e.g. every new concept seen)
+    return { done: true as const, sessionId };
+  }
   const item = queue[row.position];
   const { q, format } = loadQuestion(db, row.course_id, item.questionId);
   if (!item.presented) {
@@ -418,6 +484,7 @@ export function currentItem(db: DB, sessionId: number) {
     courseId: row.course_id,
     position: row.position + 1,
     total: queue.length,
+    timer: timer ? { minutes: timer.minutes, endsAt: timer.endsAt } : null,
     retest: item.retest,
     elaboration: !!item.elaboration,
     questionId: item.questionId,
@@ -669,7 +736,7 @@ export function summary(db: DB, sessionId: number) {
     planned: queue.filter((i) => !i.retest).length,
     ...(() => {
       const st = JSON.parse((db.prepare("SELECT settings_json FROM sessions WHERE id = ?").get(sessionId) as any).settings_json);
-      return { requestedSize: (st.requestedSize as number) ?? null, kind: (st.kind as SessionKind) ?? "daily", units: (st.units as string[] | null) ?? null };
+      return { requestedSize: (st.requestedSize as number) ?? null, kind: (st.kind as SessionKind) ?? "daily", units: (st.units as string[] | null) ?? null, minutes: (st.minutes as number | undefined) ?? null };
     })(),
     firstTry: { correct: first.filter((a) => a.correct).length, total: first.length, pct: pct(first) },
     retests: { correct: retests.filter((a) => a.correct).length, total: retests.length },
@@ -885,7 +952,36 @@ export function progressFor(db: DB, courseId: string, examId: string) {
     courseId, courseName: course.name, examId, examName: exam.name, date: exam.date, daysLeft: daysUntil(exam, at),
     ...examProgress(db, course, exam, at),
     coverage: coverageFor(db, course, exam),
+    mocks: mockHistory(db, courseId, examId),
+    goal: goalFor(db, courseId, examId),
   };
+}
+
+/** Every handed-in mock exam for this exam, oldest first: score, length, and how long it took. */
+export function mockHistory(db: DB, courseId: string, examId: string) {
+  const rows = db
+    .prepare(
+      `SELECT s.id, s.started_at, s.ended_at, s.settings_json,
+         COUNT(a.id) AS total, COALESCE(SUM(a.correct), 0) AS correct,
+         SUM(CASE WHEN a.response_json = 'null' THEN 1 ELSE 0 END) AS blank,
+         SUM(CASE WHEN a.confidence = 'unsure' THEN 1 ELSE 0 END) AS unsure
+       FROM sessions s JOIN attempts a ON a.session_id = s.id
+       WHERE s.course_id = ? AND s.exam_id = ? AND s.kind = 'mock' AND s.ended_at IS NOT NULL
+       GROUP BY s.id ORDER BY s.ended_at`,
+    )
+    .all(courseId, examId) as { id: number; started_at: string; ended_at: string; settings_json: string; total: number; correct: number; blank: number; unsure: number }[];
+  return rows.map((r) => ({
+    sessionId: Number(r.id),
+    startedAt: r.started_at,
+    endedAt: r.ended_at,
+    durationMs: Date.parse(r.ended_at) - Date.parse(r.started_at),
+    total: Number(r.total),
+    correct: Number(r.correct),
+    pct: Number(r.total) ? Number(r.correct) / Number(r.total) : 0,
+    blank: Number(r.blank),
+    unsure: Number(r.unsure),
+    predicted: (JSON.parse(r.settings_json).predictedExamRecall as number | null | undefined) ?? null,
+  }));
 }
 
 // ---------- mock exams ----------

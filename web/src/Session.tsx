@@ -6,7 +6,7 @@ import { offerBreak } from "./Break.tsx";
 import { md } from "./md.ts";
 import { MyHooks } from "./MyHooks.tsx";
 
-const ROMAN = ["I", "II", "III", "IV", "V", "VI", "VII", "VIII"];
+import { StatementList } from "./Statements.tsx";
 const FLAG_REASONS: [string, string][] = [
   ["wrong_key", "The marked answer is wrong"],
   ["ambiguous", "More than one answer is defensible"],
@@ -340,17 +340,23 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
 
   return (
     <div className="page session">
-      <div className="progress-row">
-        <span className="muted small">
-          Question {item.position} of {item.total}
-        </span>
-        <button className="linkish small" onClick={endEarly}>
-          End session
-        </button>
-      </div>
-      <div className="progress">
-        <div style={{ width: `${((item.position - (result ? 0 : 1)) / item.total) * 100}%` }} />
-      </div>
+      {item.timer ? (
+        <TimedProgress position={item.position} timer={item.timer} onEnd={endEarly} />
+      ) : (
+        <>
+          <div className="progress-row">
+            <span className="muted small">
+              Question {item.position} of {item.total}
+            </span>
+            <button className="linkish small" onClick={endEarly}>
+              End session
+            </button>
+          </div>
+          <div className="progress">
+            <div style={{ width: `${((item.position - (result ? 0 : 1)) / item.total) * 100}%` }} />
+          </div>
+        </>
+      )}
       {note && <div className="banner">{note}</div>}
 
       {p.format === "recall" ? (
@@ -489,15 +495,7 @@ export function QuestionCard({
         {retest && <span className="tag tag-retest">Second look</span>}
       </div>
       <p className="stem" dangerouslySetInnerHTML={md(p.stem)} />
-      {p.statements && (
-        <ol className="statements">
-          {p.statements.map((s, i) => (
-            <li key={i}>
-              <span className="roman">{ROMAN[i]}.</span> <span dangerouslySetInnerHTML={md(s)} />
-            </li>
-          ))}
-        </ol>
-      )}
+      {p.statements && <StatementList key={p.stem} statements={p.statements} className="statements" />}
       <OptionList options={p.options} choice={choice} stateOf={optionState} onChoose={onChoose} crossed={crossed} onCross={onCross} result={result} />
       {children}
     </article>
@@ -911,6 +909,69 @@ export function StrikeLabel({ letter, crossed }: { letter: string; crossed: bool
       <span className="strike-letter" aria-hidden>
         {letter}
       </span>
+    </>
+  );
+}
+
+/** Timed study: the question count so far and a countdown; the bar fills as the time runs out.
+ *  The timer is hidden by default; "Show timer" brings it back (remembered in this browser). "Time's up" always shows. */
+function TimedProgress({ position, timer, onEnd }: { position: number; timer: { minutes: number; endsAt: string }; onEnd: () => void }) {
+  const [now, setNow] = useState(() => Date.now());
+  const [hidden, setHiddenState] = useState(() => {
+    try {
+      return localStorage.getItem("tested.hideTimer") !== "0"; // hidden unless you've chosen to show it
+    } catch {
+      return true;
+    }
+  });
+  const setHidden = (h: boolean) => {
+    setHiddenState(h);
+    try {
+      localStorage.setItem("tested.hideTimer", h ? "1" : "0");
+    } catch {}
+  };
+  useEffect(() => {
+    const t = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(t);
+  }, []);
+  const total = timer.minutes * 60_000;
+  const left = Math.max(0, Date.parse(timer.endsAt) - now);
+  const mmss = `${Math.floor(left / 60_000)}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, "0")}`;
+  return (
+    <>
+      <div className="progress-row">
+        <span className="muted small">
+          Question {position}
+          {left <= 0 ? (
+            <>
+              {" · "}
+              <span className="timer-up">Time's up: finish this question</span>
+            </>
+          ) : (
+            !hidden && (
+              <>
+                {" · "}
+                <span className="timer-left">{mmss} left</span>
+              </>
+            )
+          )}
+        </span>
+        <span className="progress-actions">
+          {left > 0 && (
+            <button className="linkish small" onClick={() => setHidden(!hidden)}>
+              {hidden ? "Show timer" : "Hide timer"}
+            </button>
+          )}
+          <button className="linkish small" onClick={onEnd}>
+            End session
+          </button>
+        </span>
+      </div>
+      {!hidden && (
+        <div className="progress" title={`${timer.minutes}-minute session`}>
+          <div style={{ width: `${((total - left) / total) * 100}%` }} />
+        </div>
+      )}
     </>
   );
 }

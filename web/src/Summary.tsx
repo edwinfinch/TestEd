@@ -61,7 +61,7 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
     if (!s) return;
     setBusy(true);
     try {
-      const r = await api.startSession(s.courseId, s.examId, s.requestedSize ?? (s.planned || 20), s.kind, s.units ?? undefined);
+      const r = await api.startSession(s.courseId, s.examId, s.requestedSize ?? (s.planned || 20), s.kind, s.units ?? undefined, s.minutes ?? undefined);
       if (r.note) sessionStorage.setItem(`note-${r.sessionId}`, r.note);
       go(`/session/${r.sessionId}`);
     } catch (e) {
@@ -189,7 +189,7 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
       {error && <p className="error">{error}</p>}
       <div className="summary-actions">
         <button className="primary" onClick={again} disabled={busy}>
-          Another session ({s.requestedSize ?? s.planned})
+          Another session ({s.minutes ? `${s.minutes} min` : (s.requestedSize ?? s.planned)})
         </button>
         <button className="chip" onClick={() => go("/")}>
           Home

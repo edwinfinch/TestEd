@@ -478,7 +478,7 @@ As built:
 - Keyboard-only flow, dark mode, and backup and restore for the database
 
 **v0.2 (built 2026-11-27, ahead of Test 3):**
-- Mock exam (`kind = 'mock'`): any length you type (default 50; 1–200), multiple choice only, split by `contentMix`, one least-seen version per concept (second versions only if the bank is short). An unfinished mock can be resumed or discarded (deleted; nothing was recorded). One scrollable page in a Times-style serif; answers kept in localStorage until handed in; optional countdown from `format.minutes`. Marked at the end with per-lecture scores, "not sure" calibration and the exam-day recall predicted at the start. Each concept's answer counts as its FSRS review (`attempts.purpose = 'mock'`). Mocks don't count as the home screen's "last session"; the last mock score is shown separately.
+- Mock exam (`kind = 'mock'`): any length you type (default 50; 1–200), multiple choice only, split by `contentMix`, one least-seen version per concept (second versions only if the bank is short). An unfinished mock can be resumed or discarded (deleted; nothing was recorded). One scrollable page in the app's font (a Times-style serif until v0.5); answers kept in localStorage until handed in; optional countdown from `format.minutes`. Marked at the end with per-lecture scores, "not sure" calibration and the exam-day recall predicted at the start. Each concept's answer counts as its FSRS review (`attempts.purpose = 'mock'`). Mocks don't count as the home screen's "last session"; the last mock score is shown separately.
 - Coverage check on the progress page: for each available unit, the slides/pages (PDF page count) or sections (from `seeding.parts`) and how many questions cite each; gaps listed. `seeding.skipped` marks parts left out on purpose. `seedings.detail_json` (migration 4) stores both.
 - Your own memory hooks (`my_hooks`, migration 4): per concept (every version) or per question, shown in feedback and mock explanations.
 - Cross out options: right-click, the ✕ button, or Shift + number/letter.
@@ -502,6 +502,16 @@ As built:
 - Coverage check counts every page or slide a source ref names ("p. 1; p. 18").
 
 **v0.4.1 (2026-12-01), development flow:** `npm run deploy` ships a clean, tested export of `main` (or `--ref <tag>` to roll back) with the working `courses/`, snapshots the server database first (last 5 kept), and stamps `VERSION.json` (shown in the home footer). `npm run dev:live` runs the dev servers on a fresh snapshot of the server's data. Running locally against `data/tester.db` warns that it isn't the real history; the old local copy is retired to `data/backups/`.
+
+**v0.5 (built 2026-12-01):**
+- Timed study: session length by questions or by minutes (any session type). A timed session tops itself up 20 questions at a time (`TIMED_CHUNK`), preferring concepts and versions it hasn't shown, and ends when the time is up, after the question already on screen. Countdown and time bar in the session header; "Another session" repeats the same minutes.
+- Progress page: every handed-in mock exam for the exam (date, score, change from the previous one, length, time taken from start to hand-in, not-sure count, link to the marked paper), with a score line and the grade goal once there are two.
+- The recall bars in the by-lecture table are plain percentages now.
+- The memory hook box is as tall as the typed-answer box.
+- Roman-numeral questions have a checkbox beside each statement (I, II, III…) to mark the ones you think apply, in sessions and on mock papers (kept with the mock's in-progress answers in the browser; not marked or sent to the server).
+- Timed study hides the countdown and its bar by default; "Show timer" brings them back (remembered per browser). "Time's up" always shows when it runs out.
+- Marked mock papers open the explanation for every wrong, blank or not-sure question.
+- Mock papers use the app's font instead of a Times-style serif.
 
 **Later, not planned yet:** more question formats, Claude grading typed answers through the API.
 

@@ -44,8 +44,8 @@ async function call<T>(method: string, url: string, body?: unknown): Promise<T> 
 export const api = {
   overview: () => call<Overview>("GET", "/api/overview"),
   reimport: () => call<ImportStatus>("POST", "/api/import"),
-  startSession: (courseId: string, examId: string, size: number, kind: string = "daily", units?: string[]) =>
-    call<{ sessionId: number; size: number; note: string | null }>("POST", "/api/sessions", { courseId, examId, size, kind, units }),
+  startSession: (courseId: string, examId: string, size: number, kind: string = "daily", units?: string[], minutes?: number) =>
+    call<{ sessionId: number; size: number; note: string | null }>("POST", "/api/sessions", { courseId, examId, size, kind, units, minutes }),
   progress: (courseId: string, examId: string) => call<Progress>("GET", `/api/progress/${encodeURIComponent(courseId)}/${encodeURIComponent(examId)}`),
   current: (id: number) => call<Current>("GET", `/api/sessions/${id}/current`),
   reveal: (id: number, questionId: string) => call<Reveal>("GET", `/api/sessions/${id}/reveal?questionId=${encodeURIComponent(questionId)}`),

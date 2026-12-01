@@ -4,6 +4,7 @@ import { go } from "./App.tsx";
 import { storeKey as mockStoreKey } from "./Mock.tsx";
 
 const SIZES = [10, 20, 30, 40];
+const MINUTES = [10, 20, 30, 45, 60];
 type Kind = "daily" | "focused" | "new";
 const KINDS: { id: Kind; label: string; hint: string }[] = [
   { id: "daily", label: "Daily review", hint: "What's due, then new concepts, mixed across lectures. The default." },
@@ -13,6 +14,7 @@ const KINDS: { id: Kind; label: string; hint: string }[] = [
 export const pctText = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
 /** 0 → "0m", 4_500_000 → "1h 15m". */
 export const durationText = (ms: number) => {
+  if (ms > 0 && ms < 30_000) return "<1m";
   const m = Math.round(ms / 60_000);
   return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m`;
 };
@@ -50,6 +52,22 @@ export function Home() {
   const [examId, setExamId] = useState<string | null>(null);
   const [size, setSize] = useState<number>(20);
   const [custom, setCustom] = useState("");
+  // Session length by number of questions, or timed study: questions until the minutes run out.
+  const [lengthMode, setLengthModeState] = useState<"questions" | "minutes">(() => {
+    try {
+      return localStorage.getItem("tested.lengthMode") === "minutes" ? "minutes" : "questions";
+    } catch {
+      return "questions";
+    }
+  });
+  const setLengthMode = (m: "questions" | "minutes") => {
+    setLengthModeState(m);
+    try {
+      localStorage.setItem("tested.lengthMode", m);
+    } catch {}
+  };
+  const [minutes, setMinutes] = useState<number>(30);
+  const [customMinutes, setCustomMinutes] = useState("");
   const [busy, setBusy] = useState(false);
   const [showUnits, setShowUnits] = useState(false);
   const [kind, setKind] = useState<Kind>("daily");
@@ -128,7 +146,11 @@ export function Home() {
   }, [courseId, examId, exam?.mockDefaultSize]);
   const mockSizeOk = /^\d+$/.test(mockSize) && Number(mockSize) >= 1 && Number(mockSize) <= 200;
   const effectiveSize = custom ? Number(custom) : size;
-  const sizeOk = Number.isInteger(effectiveSize) && effectiveSize >= 1 && effectiveSize <= 200;
+  const effectiveMinutes = customMinutes ? Number(customMinutes) : minutes;
+  const timed = lengthMode === "minutes";
+  const sizeOk = timed
+    ? Number.isInteger(effectiveMinutes) && effectiveMinutes >= 1 && effectiveMinutes <= 240
+    : Number.isInteger(effectiveSize) && effectiveSize >= 1 && effectiveSize <= 200;
   const importErrors = data?.import.results.filter((r) => !r.ok) ?? [];
 
   async function start() {
@@ -137,7 +159,7 @@ export function Home() {
     setError(null);
     try {
       const units = kind === "daily" ? undefined : chosenUnits.filter((u) => exam.units.some((x) => x.id === u));
-      const s = await api.startSession(course.id, exam.id, effectiveSize, kind, units);
+      const s = await api.startSession(course.id, exam.id, timed ? 0 : effectiveSize, kind, units, timed ? effectiveMinutes : undefined);
       if (s.note) sessionStorage.setItem(`note-${s.sessionId}`, s.note);
       go(`/session/${s.sessionId}`);
     } catch (e) {
@@ -297,29 +319,63 @@ export function Home() {
           </section>
 
           <section className="section">
-            <h2 className="label">Session size</h2>
-            <div className="chips">
-              {SIZES.map((n) => (
-                <button key={n} className={`chip ${!custom && size === n ? "on" : ""}`} onClick={() => { setCustom(""); setSize(n); }}>
-                  {n}
+            <div className="label-row">
+              <h2 className="label">Session length</h2>
+              <div className="segmented" role="group" aria-label="Session length by">
+                <button className={lengthMode === "questions" ? "on" : ""} onClick={() => setLengthMode("questions")}>
+                  Questions
                 </button>
-              ))}
-              <input
-                className={`chip-input ${custom ? "on" : ""}`}
-                inputMode="numeric"
-                placeholder="Other"
-                value={custom}
-                onChange={(e) => setCustom(e.target.value.replace(/\D/g, "").slice(0, 3))}
-                onKeyDown={(e) => e.key === "Enter" && start()}
-                aria-label="Custom session size"
-              />
+                <button className={lengthMode === "minutes" ? "on" : ""} onClick={() => setLengthMode("minutes")}>
+                  Minutes
+                </button>
+              </div>
             </div>
-            <p className="muted small">Missed concepts come back a few questions later, so a session can run a little longer than this.</p>
+            {timed ? (
+              <>
+                <div className="chips">
+                  {MINUTES.map((n) => (
+                    <button key={n} className={`chip ${!customMinutes && minutes === n ? "on" : ""}`} onClick={() => { setCustomMinutes(""); setMinutes(n); }}>
+                      {n} min
+                    </button>
+                  ))}
+                  <input
+                    className={`chip-input ${customMinutes ? "on" : ""}`}
+                    inputMode="numeric"
+                    placeholder="Other"
+                    value={customMinutes}
+                    onChange={(e) => setCustomMinutes(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                    onKeyDown={(e) => e.key === "Enter" && start()}
+                    aria-label="Custom number of minutes"
+                  />
+                </div>
+                <p className="muted small">Questions keep coming until the time is up. You finish the question you're on when it runs out.</p>
+              </>
+            ) : (
+              <>
+                <div className="chips">
+                  {SIZES.map((n) => (
+                    <button key={n} className={`chip ${!custom && size === n ? "on" : ""}`} onClick={() => { setCustom(""); setSize(n); }}>
+                      {n}
+                    </button>
+                  ))}
+                  <input
+                    className={`chip-input ${custom ? "on" : ""}`}
+                    inputMode="numeric"
+                    placeholder="Other"
+                    value={custom}
+                    onChange={(e) => setCustom(e.target.value.replace(/\D/g, "").slice(0, 3))}
+                    onKeyDown={(e) => e.key === "Enter" && start()}
+                    aria-label="Custom session size"
+                  />
+                </div>
+                <p className="muted small">Missed concepts come back a few questions later, so a session can run a little longer than this.</p>
+              </>
+            )}
           </section>
 
           {error && <p className="error">{error}</p>}
           <button className="primary big" disabled={busy || !exam || !sizeOk || !exam.testedQuestions} onClick={start}>
-            Start {KINDS.find((k) => k.id === kind)!.label.toLowerCase()} · {sizeOk ? effectiveSize : "?"} questions
+            Start {KINDS.find((k) => k.id === kind)!.label.toLowerCase()} · {sizeOk ? (timed ? `${effectiveMinutes} minutes` : `${effectiveSize} questions`) : "?"}
           </button>
 
           {exam && exam.testedQuestions > 0 && (

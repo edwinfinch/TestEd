@@ -82,6 +82,7 @@ app.post("/api/sessions", async (c) => {
       size: Number(body.size),
       kind: body.kind,
       units: Array.isArray(body.units) ? body.units.map(String) : undefined,
+      minutes: body.minutes == null ? undefined : Number(body.minutes),
     }),
   );
 });

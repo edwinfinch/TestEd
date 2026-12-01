@@ -215,14 +215,9 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 .progress-table td { padding: 9px 6px; border-top: 1px solid var(--border); vertical-align: middle; }
 .progress-table .num { text-align: right; white-space: nowrap; }
 .progress-table td .tag { margin-left: 6px; }
-.meter { display: flex; align-items: center; gap: 8px; min-width: 120px; }
-.meter-track { position: relative; flex: 1; height: 8px; background: var(--surface-2); border-radius: 4px; overflow: visible; }
-.meter-fill { height: 100%; border-radius: 4px; }
-.meter-target { position: absolute; top: -3px; width: 2px; height: 14px; background: var(--muted); opacity: 0.6; }
 .tone-good { background: var(--good); }
 .tone-ok { background: var(--warn); }
 .tone-low { background: var(--bad); }
-.meter-num { width: 38px; text-align: right; font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); }
 .progress-page .primary.big { margin-top: 24px; }
 @media (max-width: 560px) {
   .stat-grid { grid-template-columns: repeat(2, 1fr); }
@@ -280,20 +275,19 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 @media (hover: none) { .strike { opacity: 0.6; } }
 .my-hooks .my-hook + .my-hook { margin-top: 10px; }
 .my-hooks .typed { white-space: pre-wrap; margin: 4px 0; }
-.hook-input { min-height: 80px; }
+.hook-input { min-height: 220px; } /* same as the typed-answer box */
 .hook-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; margin-top: 8px; }
 
 .secondary { background: var(--surface); color: var(--accent); border: 1.5px solid var(--accent); border-radius: 10px; padding: 10px 18px; font-weight: 600; cursor: pointer; }
 .secondary:hover:not(:disabled) { background: var(--accent-soft); }
 .mock-cta { margin-top: 28px; }
 
-/* Mock exam: an exam paper, set in a Times-style serif. */
-.mock { --paper-font: "Times New Roman", Times, "Liberation Serif", "Nimbus Roman", serif; font-family: var(--paper-font); font-size: 17px; line-height: 1.45; max-width: 780px; }
-.mock .linkish, .mock .primary, .mock .secondary, .mock .chip, .mock .strike, .mock .my-hooks, .mock-bar { font-family: system-ui, -apple-system, sans-serif; }
+/* Mock exam: laid out like an exam paper, in the app's own font. */
+.mock { line-height: 1.5; max-width: 780px; }
 .mock-bar { position: sticky; top: 0; z-index: 5; display: flex; justify-content: space-between; gap: 12px; padding: 8px 14px; margin: 0 -14px 12px; background: var(--bg); border-bottom: 1px solid var(--border); font-size: 13.5px; font-variant-numeric: tabular-nums; }
 .mock-bar .over { color: var(--bad); font-weight: 600; }
 .mock-head { text-align: center; border-bottom: 2px solid var(--text); padding-bottom: 14px; margin-bottom: 22px; }
-.mock-head h1 { font-family: var(--paper-font); font-size: 26px; font-weight: 700; margin: 4px 0 8px; }
+.mock-head h1 { font-size: 26px; font-weight: 700; margin: 4px 0 8px; }
 .mock-course { text-transform: uppercase; letter-spacing: 0.08em; font-size: 14px; }
 .mock-instructions { text-align: left; font-size: 15.5px; margin: 10px 0 0; }
 .mock-questions { list-style: none; padding: 0; margin: 0; }
@@ -420,3 +414,35 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 .signout { margin-left: auto; text-decoration: none; }
 .signout:hover { text-decoration: underline; }
 .topbar { display: flex; align-items: center; }
+
+/* v0.5: session length by questions or minutes */
+.label-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.label-row .label { margin: 0; }
+.segmented { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; padding: 2px; background: var(--surface); }
+.segmented button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 13px; padding: 3px 12px; border-radius: 999px; cursor: pointer; }
+.segmented button.on { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.timer-left { font-variant-numeric: tabular-nums; }
+.timer-up { color: var(--accent); font-weight: 600; }
+
+/* v0.5: mock exam history on the progress page */
+.mock-table td.up { color: var(--good); }
+.mock-table td.down { color: var(--bad); }
+.score-chart { position: relative; margin: 4px 0 8px; }
+.score-chart svg { display: block; width: 100%; height: auto; overflow: visible; }
+.sc-grid { stroke: var(--border); stroke-width: 1; }
+.sc-goal { stroke: var(--muted); stroke-width: 1.5; stroke-dasharray: 5 4; opacity: 0.8; }
+.sc-axis { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.sc-label { fill: var(--text); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.sc-line { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.sc-dot { fill: var(--accent); stroke: var(--surface); stroke-width: 2; }
+.sc-hit { fill: transparent; cursor: default; }
+.sc-tip { position: absolute; transform: translate(-50%, calc(-100% - 12px)); background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow); border-radius: 8px; padding: 6px 10px; font-size: 13px; white-space: nowrap; pointer-events: none; }
+@media (max-width: 560px) { .hide-narrow { display: none; } }
+
+/* v0.6: tick the Roman-numeral statements you think apply */
+.with-ticks label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
+.with-ticks input[type="checkbox"] { flex: none; width: 16px; height: 16px; margin: 0; accent-color: var(--accent); transform: translateY(2px); }
+.with-ticks .roman { flex: none; }
+.statements.with-ticks li.ticked { box-shadow: inset 3px 0 0 var(--accent); }
+.mock-statements.with-ticks li { padding: 2px 0; }
+.progress-actions { display: inline-flex; gap: 14px; }
