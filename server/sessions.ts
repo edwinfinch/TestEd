@@ -794,12 +794,12 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
       exams: course.exams.map((exam) => {
         const units = course.units.filter((u) => exam.units.includes(u.id));
         const tested = units.filter((u) => isTestedIn(exam, u));
-        // First-try scores of the two most recent sessions for this exam (for the home screen).
+        // First-try scores of the five most recent sessions for this exam (for the home screen).
         const recent = (db
           .prepare(
             `SELECT s.id, MAX(a.answered_at) AS at, SUM(a.correct) AS correct, COUNT(*) AS total
              FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0 AND a.format = 'mcq'
-             WHERE s.course_id = ? AND s.exam_id = ? AND s.kind != 'mock' GROUP BY s.id ORDER BY s.id DESC LIMIT 2`,
+             WHERE s.course_id = ? AND s.exam_id = ? AND s.kind != 'mock' GROUP BY s.id ORDER BY s.id DESC LIMIT ${RECENT_SESSIONS}`,
           )
           .all(id, exam.id) as { id: number; at: string; correct: number; total: number }[]).map((r) => ({
           sessionId: Number(r.id),
@@ -823,6 +823,7 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
           lastMock: lastMock ? { sessionId: Number(lastMock.id), at: lastMock.ended_at!, pct: Number(lastMock.correct ?? 0) / Number(lastMock.size) } : null,
           lastSession: recent[0] ?? null,
           previousSession: recent[1] ?? null,
+          recentAverage: recentAverage(recent),
           id: exam.id,
           name: exam.name,
           date: exam.date,
@@ -864,6 +865,19 @@ function mixWeighted(exam: Exam, cands: Candidate[]): number | null {
   }, 0);
 }
 
+export const RECENT_SESSIONS = 5;
+
+/**
+ * First-try score over your last few sessions together: every question counts once, so one short,
+ * lucky session can't swing it the way it swings "last session". Null until there are 2 sessions.
+ */
+export function recentAverage(recent: { correct: number; total: number }[]) {
+  if (recent.length < 2) return null;
+  const correct = recent.reduce((a, r) => a + r.correct, 0);
+  const total = recent.reduce((a, r) => a + r.total, 0);
+  return { sessions: recent.length, correct, total, pct: total ? correct / total : 0 };
+}
+
 const IDLE_CAP_MS = 5 * 60_000; // a gap longer than this between answers counts as 5 minutes (you stepped away)
 const MOCK_CAP_MS = 3 * 3_600_000;
 
@@ -873,22 +887,32 @@ const MOCK_CAP_MS = 3 * 3_600_000;
  * Mock exams are answered all at once on submit, so their whole sitting counts, up to 3 hours.
  */
 export function studyTime(db: DB, courseId: string, examId: string): number {
+  return studyTimeByHour(db, courseId, examId).reduce((a, b) => a + b.ms, 0);
+}
+
+/**
+ * The same study time, in UTC hours ("2026-12-02T14"), oldest first. Hours rather than days so the
+ * browser can group them into days in your own time zone (the server's clock may be UTC).
+ * Each increment is credited to the hour of the answer that ends it.
+ */
+export function studyTimeByHour(db: DB, courseId: string, examId: string): { hour: string; ms: number }[] {
+  const byHour = new Map<string, number>();
   const rows = db
     .prepare(
       `SELECT s.id, s.kind, s.started_at, a.answered_at FROM sessions s JOIN attempts a ON a.session_id = s.id
        WHERE s.course_id = ? AND s.exam_id = ? ORDER BY s.id, a.answered_at`,
     )
     .all(courseId, examId) as { id: number; kind: string; started_at: string; answered_at: string }[];
-  let total = 0;
   let last: { id: number; t: number } | null = null;
   for (const r of rows) {
     const t = Date.parse(r.answered_at);
     const prev = last?.id === r.id ? last.t : Date.parse(r.started_at);
     const cap = r.kind === "mock" ? MOCK_CAP_MS : IDLE_CAP_MS;
-    total += Math.min(cap, Math.max(0, t - prev));
+    const hour = new Date(t).toISOString().slice(0, 13);
+    byHour.set(hour, (byHour.get(hour) ?? 0) + Math.min(cap, Math.max(0, t - prev)));
     last = { id: r.id, t };
   }
-  return total;
+  return [...byHour].sort(([a], [b]) => a.localeCompare(b)).map(([hour, ms]) => ({ hour, ms }));
 }
 
 /**
@@ -953,6 +977,7 @@ export function progressFor(db: DB, courseId: string, examId: string) {
     ...examProgress(db, course, exam, at),
     coverage: coverageFor(db, course, exam),
     mocks: mockHistory(db, courseId, examId),
+    studyByHour: studyTimeByHour(db, courseId, examId),
     goal: goalFor(db, courseId, examId),
   };
 }

@@ -446,3 +446,25 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 .statements.with-ticks li.ticked { box-shadow: inset 3px 0 0 var(--accent); }
 .mock-statements.with-ticks li { padding: 2px 0; }
 .progress-actions { display: inline-flex; gap: 14px; }
+
+/* v0.6 */
+.exam-score { flex-wrap: wrap; }
+.recent-avg { display: inline-flex; align-items: baseline; gap: 8px; margin-left: auto; }
+.recent-avg .pct { font-size: 16px; }
+
+.study-chart { padding: 14px 16px 10px; }
+.study-chart-head { min-height: 22px; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
+.study-plot { position: relative; height: 140px; }
+.study-grid { position: absolute; inset: 0; border-top: 1px dashed var(--border); border-bottom: 1px solid var(--border); pointer-events: none; }
+.study-grid-label { position: absolute; top: -9px; right: 0; padding-left: 6px; background: var(--surface); font-size: 11px; color: var(--muted); }
+.study-bars { position: absolute; inset: 0; display: flex; align-items: stretch; gap: 2px; }
+.study-col { flex: 1; display: flex; align-items: flex-end; justify-content: center; cursor: default; border-radius: 4px; }
+.study-col.on { background: var(--surface-2); }
+.study-bar { width: min(100%, 22px); min-height: 0; background: var(--accent); border-radius: 4px 4px 0 0; }
+.study-col.on .study-bar { filter: brightness(1.12); }
+.study-axis { display: flex; gap: 2px; margin-top: 4px; }
+.study-axis span { flex: 1; text-align: center; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.study-axis span.on { color: var(--text); font-weight: 600; }
+.rewrite-of { margin: 0 0 8px; }
+.rewrite-of p { display: inline; margin: 0; }
+.rewrite-missed { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 4px; }

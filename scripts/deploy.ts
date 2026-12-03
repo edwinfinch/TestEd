@@ -12,7 +12,7 @@ import path from "node:path";
 import { COURSES_DIR, ROOT } from "../server/db.ts";
 import { sha } from "../server/importer.ts";
 import { pdfPageCount } from "../server/coverage.ts";
-import { MANIFEST_FILE, type SourceInfo } from "../shared/sources.ts";
+import { MANIFEST_FILE, readManifest, type SourceInfo } from "../shared/sources.ts";
 import { unitSourcePath, validateCourse } from "../shared/validate.ts";
 import { loadTarget, local, q, remote, rsyncShell, type Target } from "./lib/target.ts";
 
@@ -53,10 +53,15 @@ for (const dir of courseDirs) {
     console.error(`${path.basename(dir)} has errors; run npm run validate -- ${path.basename(dir)}. Nothing deployed.`);
     process.exit(1);
   }
+  // Sources that aren't on this computer keep the entry from the last deploy (from wherever they were).
+  const previous = readManifest(dir);
   const manifest: Record<string, SourceInfo> = {};
   for (const u of r.loaded.course.units) {
     const src = unitSourcePath(r.loaded.course, u);
-    if (!src || !fs.existsSync(src)) continue;
+    if (!src || !fs.existsSync(src)) {
+      if (previous[u.id]) manifest[u.id] = previous[u.id];
+      continue;
+    }
     manifest[u.id] = { sha: sha(fs.readFileSync(src)), pages: src.toLowerCase().endsWith(".pdf") ? pdfPageCount(src) : null };
   }
   fs.writeFileSync(path.join(dir, MANIFEST_FILE), JSON.stringify(manifest, null, 2) + "\n");

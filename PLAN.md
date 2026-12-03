@@ -513,6 +513,12 @@ As built:
 - Marked mock papers open the explanation for every wrong, blank or not-sure question.
 - Mock papers use the app's font instead of a Times-style serif.
 
+**v0.6 (built 2026-12-03):**
+- Home screen: beside "last session", the first-try score over the last 5 sessions, pooled (every question counts once), so a short session can't swing it.
+- Progress page: study time per day as a bar chart (from your first study day, or the last 21 days), grouped into days in your own time zone from per-hour server totals; hover a bar for the exact time.
+- Typed answers graded "missed" or "partly" are followed by a page asking you to write what you missed from memory, then showing the key points you didn't tick. Nothing on it is saved or scored.
+- Deploy keeps each unit's source fingerprint and page count from the last deploy when the source file isn't on this computer.
+
 **Later, not planned yet:** more question formats, Claude grading typed answers through the API.
 
 ### Timeline for PSYCH 257 Test 3 (Dec 7, 2026; 14 days from Nov 23)

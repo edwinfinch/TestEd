@@ -443,6 +443,7 @@ function LastScore({ exam }: { exam: ExamInfo }) {
   const prev = exam.previousSession;
   const delta = prev ? Math.round((last.pct - prev.pct) * 100) : null;
   const when = new Date(last.at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
+  const avg = exam.recentAverage;
   return (
     <div className="exam-score">
       <span className="pct">{Math.round(last.pct * 100)}%</span>
@@ -452,6 +453,17 @@ function LastScore({ exam }: { exam: ExamInfo }) {
       {delta != null && delta !== 0 && (
         <span className={delta > 0 ? "up" : "down"}>
           {delta > 0 ? "▲" : "▼"} {Math.abs(delta)}
+        </span>
+      )}
+      {avg && (
+        <span
+          className="recent-avg"
+          title={`All first-try answers from your last ${avg.sessions} sessions together (${avg.correct}/${avg.total}), so a short session counts for less than a long one.`}
+        >
+          <span className="pct">{Math.round(avg.pct * 100)}%</span>
+          <span className="muted">
+            last {avg.sessions} sessions ({avg.correct}/{avg.total})
+          </span>
         </span>
       )}
     </div>

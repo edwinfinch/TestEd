@@ -56,6 +56,10 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const [hits, setHits] = useState<number[]>([]);
   const [crossed, setCrossed] = useState<string[]>([]);
+  // After a typed answer graded "missed" or "partly": a page to write what you missed from memory.
+  // Kept only in this component: never sent to the server, never scored.
+  const [rewrite, setRewrite] = useState<{ prompt: string; missed: string[]; checked: boolean } | null>(null);
+  const [rewriteText, setRewriteText] = useState("");
   const shownAt = useRef(performance.now());
 
   const loadNext = useCallback(
@@ -80,6 +84,8 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         setReveal(null);
         setHits([]);
         setCrossed([]);
+        setRewrite(null);
+        setRewriteText("");
         shownAt.current = performance.now();
         window.scrollTo({ top: 0 });
       } catch (e) {
@@ -208,10 +214,22 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
     go(`/summary/${sessionId}`);
   };
 
+  /** Move on from the current question, stopping at the write-what-you-missed page after a missed or partial typed answer. */
+  const next = useCallback(() => {
+    if (item?.presented.format === "recall" && isRecall(result) && result.selfGrade !== "got_it" && !rewrite) {
+      const missed = result.keyPoints.filter((_, i) => !result.keyPointsHit.includes(i));
+      setRewrite({ prompt: item.presented.stem, missed: missed.length ? missed : result.keyPoints, checked: false });
+      setRewriteText("");
+      window.scrollTo({ top: 0 });
+      return;
+    }
+    loadNext();
+  }, [item, result, rewrite, loadNext]);
+
   // Keyboard: 1–6 or A–F choose · Q sure · W unsure · Enter check/next · Cmd-Z back · Cmd-Shift-Z forward.
   // The handler reads the latest state through a ref so fast typing never sees stale values.
-  const latest = useRef({ item, result, review, submit, loadNext, back, forward, exitReview, reveal, doReveal, gradeRecall });
-  latest.current = { item, result, review, submit, loadNext, back, forward, exitReview, reveal, doReveal, gradeRecall };
+  const latest = useRef({ item, result, review, submit, loadNext, next, back, forward, exitReview, reveal, doReveal, gradeRecall, rewrite });
+  latest.current = { item, result, review, submit, loadNext, next, back, forward, exitReview, reveal, doReveal, gradeRecall, rewrite };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = latest.current;
@@ -237,7 +255,8 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         // Typed recall: Enter shows the model answer (or moves on once graded); 1–3 grade yourself.
         if (enter) {
           e.preventDefault();
-          if (s.result) s.loadNext();
+          if (s.rewrite && !s.rewrite.checked) setRewrite((r) => r && { ...r, checked: true });
+          else if (s.result) s.next();
           else if (!s.reveal) s.doReveal();
           return;
         }
@@ -359,7 +378,17 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
       )}
       {note && <div className="banner">{note}</div>}
 
-      {p.format === "recall" ? (
+      {rewrite ? (
+        <RewriteCard
+          prompt={rewrite.prompt}
+          missed={rewrite.missed}
+          checked={rewrite.checked}
+          text={rewriteText}
+          onText={setRewriteText}
+          onCheck={() => setRewrite((r) => r && { ...r, checked: true })}
+          onNext={() => loadNext()}
+        />
+      ) : p.format === "recall" ? (
         <>
           <RecallCard presented={p} elaboration={item.elaboration} keyPointCount={item.keyPointCount} text={recallText} onText={setRecallText} locked={!!reveal} onReveal={doReveal} />
           {reveal && (
@@ -376,7 +405,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
               courseId={item.courseId}
               questionId={item.questionId}
               nextLabel="Next"
-              onNext={result ? () => loadNext() : undefined}
+              onNext={result ? next : undefined}
             />
           )}
         </>
@@ -973,5 +1002,89 @@ function TimedProgress({ position, timer, onEnd }: { position: number; timer: { 
         </div>
       )}
     </>
+  );
+}
+
+/**
+ * Write what you missed: after a typed answer you missed or only partly got, a fresh page asks you to
+ * write the missing parts from memory, then shows them to check against. Nothing here is saved or scored.
+ */
+function RewriteCard({
+  prompt,
+  missed,
+  checked,
+  text,
+  onText,
+  onCheck,
+  onNext,
+}: {
+  prompt: string;
+  missed: string[];
+  checked: boolean;
+  text: string;
+  onText: (t: string) => void;
+  onCheck: () => void;
+  onNext: () => void;
+}) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const nextRef = useRef<HTMLButtonElement>(null);
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+  useEffect(() => {
+    if (checked) nextRef.current?.focus({ preventScroll: true });
+  }, [checked]);
+  return (
+    <article className="card question recall rewrite">
+      <div className="badges">
+        <span className="tag tag-retest">Write what you missed</span>
+        <span className="tag tag-neutral">Not saved · not scored</span>
+      </div>
+      <p className="muted small rewrite-of">
+        From: <span dangerouslySetInnerHTML={md(prompt)} />
+      </p>
+      <p className="stem">Without looking back, write the parts you missed, in your own words.</p>
+      <textarea
+        ref={ref}
+        className="recall-input"
+        rows={6}
+        placeholder="What did the model answer have that yours didn't?"
+        value={text}
+        readOnly={checked}
+        onChange={(e) => onText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+            e.preventDefault();
+            checked ? onNext() : onCheck();
+          }
+        }}
+      />
+      {checked && (
+        <div className="fb-block">
+          <h3>What you missed</h3>
+          <ul className="rewrite-missed">
+            {missed.map((k, i) => (
+              <li key={i} dangerouslySetInnerHTML={md(k)} />
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="answer-bar">
+        {checked ? (
+          <span className="muted small">Compare, then move on. This page isn't kept.</span>
+        ) : (
+          <button className="linkish small" onClick={onNext}>
+            Skip
+          </button>
+        )}
+        {checked ? (
+          <button ref={nextRef} className="primary push-right" onClick={onNext}>
+            Next <kbd>↵</kbd>
+          </button>
+        ) : (
+          <button className="primary push-right" onClick={onCheck}>
+            Check <kbd>{isMac ? "⌘↵" : "Ctrl↵"}</kbd>
+          </button>
+        )}
+      </div>
+    </article>
   );
 }

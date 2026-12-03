@@ -65,6 +65,8 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
         {!p.complete && pending.length > 0 && ` Based on seeded content only: ${pending.map((u) => u.id).join(", ")} still to come.`}
       </p>
 
+      <StudyByDay hours={p.studyByHour} examDate={p.date} />
+
       <MockHistory mocks={p.mocks} goal={p.goal} />
 
       <section className="section">
@@ -328,5 +330,89 @@ function ScoreChart({ mocks, goal }: { mocks: Mock[]; goal: number | null }) {
         </div>
       )}
     </div>
+  );
+}
+
+const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+/** 90 → "1h 30m", 45 → "45m", 0 → "—". */
+const minutesText = (m: number) => (m < 0.5 ? "—" : m < 60 ? `${Math.round(m)}m` : `${Math.floor(m / 60)}h ${String(Math.round(m % 60)).padStart(2, "0")}m`);
+
+/**
+ * Minutes studied per day (in your time zone) for this exam, as bars: from your first study day,
+ * or the last 21 days if that's longer ago, up to today. Hover a bar for the exact time.
+ */
+function StudyByDay({ hours, examDate }: { hours: Progress["studyByHour"]; examDate: string }) {
+  const [hover, setHover] = useState<number | null>(null);
+  if (!hours.length) return null;
+  const perDay = new Map<string, number>();
+  for (const h of hours) {
+    const k = dayKey(new Date(`${h.hour}:00:00Z`));
+    perDay.set(k, (perDay.get(k) ?? 0) + h.ms / 60_000);
+  }
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  const first = new Date(`${[...perDay.keys()].sort()[0]}T12:00:00`);
+  const span = Math.max(7, Math.min(21, Math.round((today.getTime() - first.getTime()) / 86_400_000) + 1));
+  const days = Array.from({ length: span }, (_, i) => {
+    const d = new Date(today);
+    d.setDate(today.getDate() - (span - 1 - i));
+    return { date: d, key: dayKey(d), min: perDay.get(dayKey(d)) ?? 0 };
+  });
+  const max = Math.max(...days.map((d) => d.min), 1);
+  // A round gridline value at or above the busiest day: 15, 30, 60, 90, 120… minutes.
+  const top = [15, 30, 60, 90, 120, 180, 240, 300, 360, 480, 600].find((v) => v >= max) ?? Math.ceil(max / 60) * 60;
+  const studied = days.filter((d) => d.min >= 0.5);
+  const avg = studied.length ? studied.reduce((a, d) => a + d.min, 0) / studied.length : 0;
+  const label = (d: Date) => d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const shown = hover != null ? days[hover] : null;
+
+  return (
+    <section className="section">
+      <h2 className="label">Study time per day</h2>
+      <div className="study-chart card">
+        <div className="study-chart-head small">
+          {shown ? (
+            <span>
+              <strong>{minutesText(shown.min)}</strong> <span className="muted">on {label(shown.date)}</span>
+            </span>
+          ) : (
+            <span>
+              <strong>{minutesText(days.at(-1)!.min)}</strong> <span className="muted">today</span>
+              {studied.length > 0 && (
+                <>
+                  {" "}
+                  · <strong>{minutesText(avg)}</strong> <span className="muted">a day on days you studied</span>
+                </>
+              )}
+            </span>
+          )}
+        </div>
+        <div className="study-plot" role="img" aria-label={`Minutes studied per day over the last ${span} days. ${days.map((d) => `${label(d.date)}: ${minutesText(d.min)}`).join("; ")}`}>
+          <div className="study-grid" aria-hidden>
+            <span className="study-grid-label">{minutesText(top)}</span>
+          </div>
+          <div className="study-bars" onMouseLeave={() => setHover(null)}>
+            {days.map((d, i) => (
+              <div
+                key={d.key}
+                className={`study-col ${hover === i ? "on" : ""} ${d.key === examDate ? "exam" : ""}`}
+                onMouseEnter={() => setHover(i)}
+                onClick={() => setHover(hover === i ? null : i)}
+                title={`${label(d.date)}: ${minutesText(d.min)}`}
+              >
+                <div className="study-bar" style={{ height: `${(d.min / top) * 100}%` }} />
+              </div>
+            ))}
+          </div>
+        </div>
+        <div className="study-axis" aria-hidden>
+          {days.map((d, i) => (
+            <span key={d.key} className={hover === i ? "on" : ""}>
+              {span <= 14 || i % 3 === (span - 1) % 3 ? d.date.getDate() : ""}
+            </span>
+          ))}
+        </div>
+      </div>
+    </section>
   );
 }

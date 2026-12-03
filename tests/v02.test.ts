@@ -9,7 +9,7 @@ import { parseNumbers, parseRef } from "../server/coverage.ts";
 import { openDb } from "../server/db.ts";
 import { hooksFor, saveHook } from "../server/hooks.ts";
 import { importCourse } from "../server/importer.ts";
-import { answer, createMock, discardMock, MOCK_DEFAULT_SIZE, createSession, currentItem, mockPaper, overview, progressFor, setGoal, studyTime, submitMock } from "../server/sessions.ts";
+import { answer, createMock, discardMock, MOCK_DEFAULT_SIZE, createSession, currentItem, mockPaper, overview, progressFor, setGoal, studyTime, studyTimeByHour, submitMock } from "../server/sessions.ts";
 
 afterEach(() => setClock(null));
 
@@ -136,6 +136,11 @@ test("study time adds gaps between answers and caps long breaks at 5 minutes", (
     answer(db, sessionId, { questionId: cur.questionId, response: "b", confidence: "sure" });
   }
   assert.ok(Math.abs(studyTime(db, "v02", "x") - (1 + 5 + 1.5) * 60_000) < 1000);
+  // Per hour (UTC): the same total, split by the hour each answer landed in, oldest first.
+  const hours = studyTimeByHour(db, "v02", "x");
+  assert.ok(Math.abs(hours.reduce((a, h) => a + h.ms, 0) - (1 + 5 + 1.5) * 60_000) < 1000);
+  assert.deepEqual(hours.map((h) => h.hour), [...hours.map((h) => h.hour)].sort());
+  assert.match(hours[0].hour, /^\d{4}-\d{2}-\d{2}T\d{2}$/);
 });
 
 test("memory hooks: one per concept and one per question, empty text deletes", () => {
