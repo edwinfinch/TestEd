@@ -519,6 +519,12 @@ As built:
 - Typed answers graded "missed" or "partly" are followed by a page asking you to write what you missed from memory, then showing the key points you didn't tick. Nothing on it is saved or scored.
 - Deploy keeps each unit's source fingerprint and page count from the last deploy when the source file isn't on this computer.
 
+**v0.7 (in progress, 2026-12-04):**
+- Pause a timed session: the clock stops and the question is hidden; resuming pushes the end time back by the pause (`settings_json.pausedAt` / `pauses`). Paused time isn't study time; ending while paused closes the pause.
+- Log study time outside TestEd per exam (`study_log`, migration 6): minutes, day, optional note. Shown on the progress page, merged by `merge-db`, and stacked on the per-day chart as its own series.
+- The two-minute break after a session or mock counts as study time (`settings_json.break`, capped at 3 minutes; an early end counts the part taken).
+- Mock history shows the share of not-sure answers beside the count, e.g. "5 (8.3%)".
+
 **Later, not planned yet:** more question formats, Claude grading typed answers through the API.
 
 ### Timeline for PSYCH 257 Test 3 (Dec 7, 2026; 14 days from Nov 23)

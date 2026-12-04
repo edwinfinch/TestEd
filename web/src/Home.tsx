@@ -485,7 +485,7 @@ function ExamStats({ exam }: { exam: ExamInfo }) {
         <strong>{pctText(p.examRecall)}</strong> exam-day recall{p.complete ? "" : "*"}
       </span>
       {p.studyMs > 0 && (
-        <span title="Time spent in sessions for this exam, including reading feedback. Gaps over 5 minutes count as 5.">
+        <span title="Time spent in sessions and mock exams for this exam (including reading feedback and the breaks after them; gaps over 5 minutes count as 5, paused time not at all), plus study time you logged.">
           <strong>{durationText(p.studyMs)}</strong> studied
         </span>
       )}

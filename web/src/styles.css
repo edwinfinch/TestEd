@@ -16,11 +16,15 @@
   --warn-soft: #fbf1d9;
   --info-soft: #e8eef8;
   --radius: 12px;
+  --chart-app: #1a7f5f; /* chart series, checked with the dataviz palette validator */
+  --chart-logged: #c0802a;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 2px 8px rgba(0, 0, 0, 0.04);
   color-scheme: light;
 }
 @media (prefers-color-scheme: dark) {
   :root {
+    --chart-app: #33a87e;
+    --chart-logged: #d08a2e;
     --bg: #151614;
     --surface: #1e201d;
     --surface-2: #262924;
@@ -460,7 +464,11 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 .study-bars { position: absolute; inset: 0; display: flex; align-items: stretch; gap: 2px; }
 .study-col { flex: 1; display: flex; align-items: flex-end; justify-content: center; cursor: default; border-radius: 4px; }
 .study-col.on { background: var(--surface-2); }
-.study-bar { width: min(100%, 22px); min-height: 0; background: var(--accent); border-radius: 4px 4px 0 0; }
+.study-stack { width: min(100%, 22px); display: flex; flex-direction: column; gap: 2px; }
+.study-bar { min-height: 2px; flex-basis: 0; }
+.study-bar.app { background: var(--chart-app); }
+.study-bar.logged { background: var(--chart-logged); }
+.study-stack > .study-bar:first-child { border-radius: 4px 4px 0 0; }
 .study-col.on .study-bar { filter: brightness(1.12); }
 .study-axis { display: flex; gap: 2px; margin-top: 4px; }
 .study-axis span { flex: 1; text-align: center; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -468,3 +476,30 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 .rewrite-of { margin: 0 0 8px; }
 .rewrite-of p { display: inline; margin: 0; }
 .rewrite-missed { margin: 4px 0 0; padding-left: 20px; display: grid; gap: 4px; }
+
+/* v0.7 */
+.paused-card { text-align: center; padding: 40px 24px; }
+.paused-card h2 { font-size: 22px; margin-bottom: 6px; }
+.paused-card p { margin: 0 auto 18px; max-width: 380px; }
+.timer-paused { color: var(--warn); font-weight: 600; }
+.study-chart-head { display: flex; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; align-items: baseline; }
+.study-legend { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
+.study-legend .key { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.study-legend .key.app { background: var(--chart-app); }
+.study-legend .key.logged { background: var(--chart-logged); margin-left: 8px; }
+.study-log-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.study-log-head .label { margin: 0; }
+.study-log-form { margin-top: 10px; }
+.study-log-fields { display: flex; flex-wrap: wrap; gap: 14px 20px; align-items: flex-end; }
+.study-log-fields label { display: flex; flex-direction: column; gap: 4px; color: var(--muted); }
+.study-log-dur { display: inline-flex; align-items: center; gap: 6px; color: var(--text); }
+.study-log-dur .chip-input { width: 58px; }
+.study-log-day { width: auto; }
+.study-log-note { flex: 1; min-width: 220px; }
+.study-log-note .chip-input { width: 100%; }
+.study-log-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
+.study-log-list { list-style: none; padding: 0; margin: 10px 0 0; font-size: 14px; }
+.study-log-list li { display: flex; align-items: baseline; gap: 12px; padding: 7px 0; border-top: 1px solid var(--border); }
+.study-log-when { color: var(--muted); min-width: 92px; font-variant-numeric: tabular-nums; }
+.study-log-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.study-log-more { justify-content: center; }

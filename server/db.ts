@@ -107,6 +107,14 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (course_id, exam_id)
   );
   `,
+  // v0.7: study time spent outside TestEd (reviewing slides, re-reading chapters…), logged by hand.
+  `
+  CREATE TABLE study_log (
+    id INTEGER PRIMARY KEY, course_id TEXT NOT NULL, exam_id TEXT NOT NULL,
+    at TEXT NOT NULL, minutes INTEGER NOT NULL, note TEXT, created_at TEXT NOT NULL
+  );
+  CREATE INDEX study_log_by_exam ON study_log (course_id, exam_id, at);
+  `,
 ];
 
 export function openDb(file = DEFAULT_DB_PATH): DB {

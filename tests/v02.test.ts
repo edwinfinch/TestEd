@@ -9,7 +9,7 @@ import { parseNumbers, parseRef } from "../server/coverage.ts";
 import { openDb } from "../server/db.ts";
 import { hooksFor, saveHook } from "../server/hooks.ts";
 import { importCourse } from "../server/importer.ts";
-import { answer, createMock, discardMock, MOCK_DEFAULT_SIZE, createSession, currentItem, mockPaper, overview, progressFor, setGoal, studyTime, studyTimeByHour, submitMock } from "../server/sessions.ts";
+import { answer, createMock, discardMock, MOCK_DEFAULT_SIZE, createSession, currentItem, mockPaper, overview, progressFor, setGoal, studyTime, studyTimeByHour, submitMock, pauseSession, recordBreak, logStudy, deleteStudyLog, endSession, BREAK_CAP_MS } from "../server/sessions.ts";
 
 afterEach(() => setClock(null));
 
@@ -291,4 +291,76 @@ test("the progress page lists every handed-in mock with its score and how long i
   assert.ok(Math.abs(h[0].durationMs - 20 * 60_000) < 1000);
   assert.ok(Math.abs(h[1].durationMs - 15 * 60_000) < 1000);
   assert.equal(h[1].pct, 0.8);
+});
+
+// ---------- v0.7 ----------
+
+test("pausing a timed session stops its clock, pushes the end back, and isn't study time", () => {
+  const db = setup();
+  const t0 = new Date(2030, 2, 1, 10, 0, 0).getTime();
+  setClock(new Date(t0));
+  const s = createSession(db, { courseId: "v02", examId: "x", size: 0, kind: "daily", minutes: 10 });
+  // A multiple-choice question first (the queue is random and may start with a typed prompt).
+  db.prepare("UPDATE sessions SET queue_json = ? WHERE id = ?").run(JSON.stringify([{ questionId: "L0.q1", conceptId: "L0", unitId: "L1", retest: false }, { questionId: "L1.q1", conceptId: "L1", unitId: "L1", retest: false }, { questionId: "L2.q1", conceptId: "L2", unitId: "L1", retest: false }]), s.sessionId);
+  let cur = currentItem(db, s.sessionId);
+  assert.ok(!cur.done);
+  if (cur.done) return;
+  const endsAt = Date.parse(cur.timer!.endsAt);
+  assert.throws(() => pauseSession(db, createSession(db, { courseId: "v02", examId: "x", size: 3 }).sessionId, true), /Only timed/);
+
+  setClock(new Date(t0 + 60_000)); // 1 minute in, pause for 20 minutes
+  pauseSession(db, s.sessionId, true);
+  setClock(new Date(t0 + 21 * 60_000)); // past the original end: a paused clock doesn't run out
+  cur = currentItem(db, s.sessionId);
+  assert.ok(!cur.done && cur.timer!.pausedAt);
+  assert.throws(() => answer(db, s.sessionId, { questionId: (cur as any).questionId, response: "b", confidence: "sure" }), /paused/);
+  const r = pauseSession(db, s.sessionId, false);
+  assert.ok(Math.abs(Date.parse(r.endsAt) - (endsAt + 20 * 60_000)) < 1000); // the test clock ticks
+  assert.equal(r.pausedAt, null);
+
+  setClock(new Date(t0 + 22 * 60_000)); // answer 1 minute after resuming
+  answer(db, s.sessionId, { questionId: (cur as any).questionId, response: "b", confidence: "sure" });
+  // 1 min before the pause + 1 min after; the 20-minute pause counts as nothing (not even the 5-minute cap).
+  assert.ok(Math.abs(studyTime(db, "v02", "x") - 2 * 60_000) < 1000, `${studyTime(db, "v02", "x")}`);
+
+  // Ending while paused closes the pause, so the open pause isn't counted either.
+  pauseSession(db, s.sessionId, true);
+  setClock(new Date(t0 + 40 * 60_000));
+  endSession(db, s.sessionId);
+  const st = JSON.parse((db.prepare("SELECT settings_json FROM sessions WHERE id = ?").get(s.sessionId) as any).settings_json);
+  assert.equal(st.pausedAt, null);
+  assert.equal(st.pauses.length, 2);
+});
+
+test("the break after a session counts as study time, capped and recorded once", () => {
+  const db = setup();
+  setClock(new Date(2030, 2, 1, 10, 0, 0));
+  const { sessionId } = createSession(db, { courseId: "v02", examId: "x", size: 3 });
+  assert.throws(() => recordBreak(db, sessionId, 120_000), /after the session ends/);
+  endSession(db, sessionId);
+  const before = studyTime(db, "v02", "x");
+  recordBreak(db, sessionId, 120_000);
+  assert.equal(studyTime(db, "v02", "x") - before, 120_000);
+  recordBreak(db, sessionId, 60 * 60_000); // replaced, and capped
+  assert.equal(studyTime(db, "v02", "x") - before, BREAK_CAP_MS);
+  assert.throws(() => recordBreak(db, sessionId, 0), /needs a length/);
+});
+
+test("study time logged by hand adds to the exam's study time, by the hour it was logged for", () => {
+  const db = setup();
+  setClock(new Date(2030, 2, 5, 18, 0, 0));
+  assert.throws(() => logStudy(db, { courseId: "v02", examId: "x", at: "2030-03-04T17:00:00Z", minutes: 0 }), /between 1 minute/);
+  assert.throws(() => logStudy(db, { courseId: "v02", examId: "x", at: "2030-03-09T17:00:00Z", minutes: 30 }), /future/);
+  assert.throws(() => logStudy(db, { courseId: "v02", examId: "nope", at: "2030-03-04T17:00:00Z", minutes: 30 }));
+  logStudy(db, { courseId: "v02", examId: "x", at: "2030-03-04T17:00:00Z", minutes: 45, note: "  Re-read chapter 14  " });
+  const list = logStudy(db, { courseId: "v02", examId: "x", at: "2030-03-05T17:00:00Z", minutes: 30 });
+  assert.equal(list.length, 2);
+  assert.equal(list[1].note, "Re-read chapter 14");
+  assert.equal(studyTime(db, "v02", "x"), 75 * 60_000);
+  const hours = studyTimeByHour(db, "v02", "x");
+  assert.deepEqual(hours.map((h) => [h.hour, h.loggedMs, h.ms]), [["2030-03-04T17", 45 * 60_000, 0], ["2030-03-05T17", 30 * 60_000, 0]]);
+  assert.equal(progressFor(db, "v02", "x").studyLog.length, 2);
+  assert.equal(deleteStudyLog(db, list[0].id).length, 1);
+  assert.throws(() => deleteStudyLog(db, list[0].id), /already gone/);
+  assert.equal(studyTime(db, "v02", "x"), 45 * 60_000);
 });

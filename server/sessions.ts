@@ -430,6 +430,83 @@ interface TimedSettings {
   units: string[] | null;
   minutes?: number;
   endsAt?: string;
+  pausedAt?: string | null; // a timed session on pause since then (its clock is stopped)
+  pauses?: { from: string; to: string }[]; // finished pauses, left out of study time
+}
+
+/** Paused stretches of a session (an open pause runs to `until`), as millisecond ranges. */
+function pauseRanges(settings: { pausedAt?: string | null; pauses?: { from: string; to: string }[] }, until: number): [number, number][] {
+  const out = (settings.pauses ?? []).map((p) => [Date.parse(p.from), Date.parse(p.to)] as [number, number]);
+  if (settings.pausedAt) out.push([Date.parse(settings.pausedAt), until]);
+  return out;
+}
+
+/**
+ * Pause or resume a timed session. Pausing stops its clock; resuming pushes the end time back by
+ * however long the pause lasted. Paused time doesn't count as study time.
+ */
+export function pauseSession(db: DB, sessionId: number, paused: boolean) {
+  return transaction(db, () => {
+    const { row } = loadSession(db, sessionId);
+    if (row.ended_at) throw new UserError("This session has ended.");
+    const settings = JSON.parse(row.settings_json ?? "{}") as TimedSettings;
+    if (!settings.minutes || !settings.endsAt) throw new UserError("Only timed sessions can be paused.");
+    const at = clock();
+    if (paused && !settings.pausedAt) settings.pausedAt = at.toISOString();
+    if (!paused && settings.pausedAt) {
+      const held = Math.max(0, at.getTime() - Date.parse(settings.pausedAt));
+      settings.pauses = [...(settings.pauses ?? []), { from: settings.pausedAt, to: at.toISOString() }];
+      settings.endsAt = new Date(Date.parse(settings.endsAt) + held).toISOString();
+      settings.pausedAt = null;
+    }
+    db.prepare("UPDATE sessions SET settings_json = ? WHERE id = ?").run(JSON.stringify(settings), sessionId);
+    return { pausedAt: settings.pausedAt ?? null, endsAt: settings.endsAt };
+  });
+}
+
+/** Longest a post-study break can be: the two-minute countdown, plus a little time to come back to the screen. */
+export const BREAK_CAP_MS = 3 * 60_000;
+
+/**
+ * Record the quiet break taken after a session or mock exam, so it counts as study time. One per
+ * session: recording again replaces it.
+ */
+export function recordBreak(db: DB, sessionId: number, ms: number) {
+  const { row } = loadSession(db, sessionId);
+  if (!row.ended_at) throw new UserError("The break comes after the session ends.");
+  if (!Number.isFinite(ms) || ms <= 0) throw new UserError("A break needs a length.");
+  const length = Math.min(BREAK_CAP_MS, Math.round(ms));
+  const settings = JSON.parse(row.settings_json ?? "{}");
+  settings.break = { at: new Date(clock().getTime() - length).toISOString(), ms: length };
+  db.prepare("UPDATE sessions SET settings_json = ? WHERE id = ?").run(JSON.stringify(settings), sessionId);
+  return settings.break as { at: string; ms: number };
+}
+
+/** Study time spent outside TestEd, logged by hand, newest first. */
+export function studyLog(db: DB, courseId: string, examId: string) {
+  return (db.prepare("SELECT id, at, minutes, note FROM study_log WHERE course_id = ? AND exam_id = ? ORDER BY at DESC, id DESC").all(courseId, examId) as {
+    id: number; at: string; minutes: number; note: string | null;
+  }[]).map((r) => ({ id: Number(r.id), at: r.at, minutes: Number(r.minutes), note: r.note }));
+}
+
+export function logStudy(db: DB, input: { courseId: string; examId: string; at: string; minutes: number; note?: string }) {
+  loadExam(loadCourse(db, input.courseId), input.examId);
+  if (!Number.isInteger(input.minutes) || input.minutes < 1 || input.minutes > 16 * 60) throw new UserError("Logged time must be between 1 minute and 16 hours.");
+  const t = Date.parse(input.at);
+  if (!Number.isFinite(t)) throw new UserError("When was it? That date didn't make sense.");
+  if (t > clock().getTime() + 24 * 3_600_000) throw new UserError("You can't log study time in the future.");
+  const note = input.note?.trim().slice(0, 200) || null;
+  db.prepare("INSERT INTO study_log (course_id, exam_id, at, minutes, note, created_at) VALUES (?, ?, ?, ?, ?, ?)").run(
+    input.courseId, input.examId, new Date(t).toISOString(), input.minutes, note, now(),
+  );
+  return studyLog(db, input.courseId, input.examId);
+}
+
+export function deleteStudyLog(db: DB, id: number) {
+  const r = db.prepare("SELECT course_id, exam_id FROM study_log WHERE id = ?").get(id) as { course_id: string; exam_id: string } | undefined;
+  if (!r) throw new UserError("That entry is already gone.");
+  db.prepare("DELETE FROM study_log WHERE id = ?").run(id);
+  return studyLog(db, r.course_id, r.exam_id);
 }
 
 /** A timed session's clock, or null for a session with a fixed number of questions. */
@@ -444,8 +521,8 @@ export function currentItem(db: DB, sessionId: number) {
   const timer = timerOf(row);
   if (timer) {
     const next = queue[row.position];
-    // Time's up: finish the question already on screen, but don't start another.
-    if (clock() >= new Date(timer.endsAt) && !next?.presented) {
+    // Time's up: finish the question already on screen, but don't start another. (A paused clock never runs out.)
+    if (!timer.settings.pausedAt && clock() >= new Date(timer.endsAt) && !next?.presented) {
       endSession(db, sessionId);
       return { done: true as const, sessionId };
     }
@@ -484,7 +561,7 @@ export function currentItem(db: DB, sessionId: number) {
     courseId: row.course_id,
     position: row.position + 1,
     total: queue.length,
-    timer: timer ? { minutes: timer.minutes, endsAt: timer.endsAt } : null,
+    timer: timer ? { minutes: timer.minutes, endsAt: timer.endsAt, pausedAt: timer.settings.pausedAt ?? null } : null,
     retest: item.retest,
     elaboration: !!item.elaboration,
     questionId: item.questionId,
@@ -525,6 +602,7 @@ export function answer(db: DB, sessionId: number, input: AnswerInput) {
   return transaction(db, () => {
     const { row, queue } = loadSession(db, sessionId);
     if (row.ended_at) throw new UserError("This session has ended.");
+    if (JSON.parse(row.settings_json ?? "{}").pausedAt) throw new UserError("This session is paused. Resume it to answer.");
     const item = queue[row.position];
     if (!item || item.questionId !== input.questionId || !item.presented)
       throw new UserError("That question isn't the current one (it may already be answered).");
@@ -676,6 +754,9 @@ export function reviewAttempt(db: DB, sessionId: number, opts: { before?: number
 }
 
 export function endSession(db: DB, sessionId: number) {
+  // Ending while paused closes the pause first, so it's kept out of study time.
+  const row = db.prepare("SELECT settings_json, ended_at FROM sessions WHERE id = ?").get(sessionId) as { settings_json: string; ended_at: string | null } | undefined;
+  if (row && !row.ended_at && JSON.parse(row.settings_json ?? "{}").pausedAt) pauseSession(db, sessionId, false);
   db.prepare("UPDATE sessions SET ended_at = COALESCE(ended_at, ?) WHERE id = ?").run(now(), sessionId);
 }
 
@@ -887,32 +968,52 @@ const MOCK_CAP_MS = 3 * 3_600_000;
  * Mock exams are answered all at once on submit, so their whole sitting counts, up to 3 hours.
  */
 export function studyTime(db: DB, courseId: string, examId: string): number {
-  return studyTimeByHour(db, courseId, examId).reduce((a, b) => a + b.ms, 0);
+  return studyTimeByHour(db, courseId, examId).reduce((a, b) => a + b.ms + b.loggedMs, 0);
 }
 
 /**
- * The same study time, in UTC hours ("2026-12-02T14"), oldest first. Hours rather than days so the
- * browser can group them into days in your own time zone (the server's clock may be UTC).
- * Each increment is credited to the hour of the answer that ends it.
+ * Study time in UTC hours ("2026-12-02T14"), oldest first. Hours rather than days so the browser can
+ * group them into days in your own time zone (the server's clock may be UTC).
+ * - `ms`: time in TestEd: each gap up to an answer, minus any time the session was paused, capped as
+ *   above and credited to the answer's hour; plus the quiet break after a session or mock.
+ * - `loggedMs`: time you logged by hand for study outside TestEd.
  */
-export function studyTimeByHour(db: DB, courseId: string, examId: string): { hour: string; ms: number }[] {
-  const byHour = new Map<string, number>();
+export function studyTimeByHour(db: DB, courseId: string, examId: string): { hour: string; ms: number; loggedMs: number }[] {
+  const byHour = new Map<string, { ms: number; loggedMs: number }>();
+  const add = (t: number, ms: number, key: "ms" | "loggedMs") => {
+    const hour = new Date(t).toISOString().slice(0, 13);
+    const cur = byHour.get(hour) ?? { ms: 0, loggedMs: 0 };
+    cur[key] += ms;
+    byHour.set(hour, cur);
+  };
+  const sessions = db
+    .prepare("SELECT id, kind, started_at, ended_at, settings_json FROM sessions WHERE course_id = ? AND exam_id = ?")
+    .all(courseId, examId) as { id: number; kind: string; started_at: string; ended_at: string | null; settings_json: string }[];
+  const info = new Map(sessions.map((r) => [Number(r.id), r]));
   const rows = db
     .prepare(
-      `SELECT s.id, s.kind, s.started_at, a.answered_at FROM sessions s JOIN attempts a ON a.session_id = s.id
+      `SELECT s.id, a.answered_at FROM sessions s JOIN attempts a ON a.session_id = s.id
        WHERE s.course_id = ? AND s.exam_id = ? ORDER BY s.id, a.answered_at`,
     )
-    .all(courseId, examId) as { id: number; kind: string; started_at: string; answered_at: string }[];
+    .all(courseId, examId) as { id: number; answered_at: string }[];
   let last: { id: number; t: number } | null = null;
   for (const r of rows) {
+    const s = info.get(Number(r.id))!;
+    const settings = JSON.parse(s.settings_json ?? "{}");
     const t = Date.parse(r.answered_at);
-    const prev = last?.id === r.id ? last.t : Date.parse(r.started_at);
-    const cap = r.kind === "mock" ? MOCK_CAP_MS : IDLE_CAP_MS;
-    const hour = new Date(t).toISOString().slice(0, 13);
-    byHour.set(hour, (byHour.get(hour) ?? 0) + Math.min(cap, Math.max(0, t - prev)));
-    last = { id: r.id, t };
+    const prev = last?.id === r.id ? last.t : Date.parse(s.started_at);
+    const paused = pauseRanges(settings, t).reduce((a, [from, to]) => a + Math.max(0, Math.min(to, t) - Math.max(from, prev)), 0);
+    const cap = s.kind === "mock" ? MOCK_CAP_MS : IDLE_CAP_MS;
+    add(t, Math.min(cap, Math.max(0, t - prev - paused)), "ms");
+    last = { id: Number(r.id), t };
   }
-  return [...byHour].sort(([a], [b]) => a.localeCompare(b)).map(([hour, ms]) => ({ hour, ms }));
+  for (const s of sessions) {
+    const b = JSON.parse(s.settings_json ?? "{}").break as { at: string; ms: number } | undefined;
+    if (b && b.ms > 0) add(Date.parse(b.at), Math.min(BREAK_CAP_MS, b.ms), "ms");
+  }
+  for (const l of db.prepare("SELECT at, minutes FROM study_log WHERE course_id = ? AND exam_id = ?").all(courseId, examId) as { at: string; minutes: number }[])
+    add(Date.parse(l.at), Number(l.minutes) * 60_000, "loggedMs");
+  return [...byHour].sort(([a], [b]) => a.localeCompare(b)).map(([hour, v]) => ({ hour, ...v }));
 }
 
 /**
@@ -978,6 +1079,7 @@ export function progressFor(db: DB, courseId: string, examId: string) {
     coverage: coverageFor(db, course, exam),
     mocks: mockHistory(db, courseId, examId),
     studyByHour: studyTimeByHour(db, courseId, examId),
+    studyLog: studyLog(db, courseId, examId),
     goal: goalFor(db, courseId, examId),
   };
 }

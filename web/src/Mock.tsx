@@ -103,6 +103,7 @@ export function MockExam({ sessionId }: { sessionId: number }) {
   if (resting)
     return (
       <BreakGate
+        sessionId={sessionId}
         what="mock exam"
         onDone={() => {
           setResting(false);

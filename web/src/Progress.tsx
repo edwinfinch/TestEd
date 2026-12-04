@@ -55,7 +55,7 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
           <span className="stat-num">{p.unseen}</span>
           <span className="stat-label">not seen yet</span>
         </div>
-        <div className="stat" title="Time spent in sessions for this exam, including reading feedback. Gaps over 5 minutes count as 5.">
+        <div className="stat" title="Time spent in sessions and mock exams for this exam (including reading feedback and the breaks after them; gaps over 5 minutes count as 5, paused time not at all), plus study time you logged.">
           <span className="stat-num">{durationText(p.studyMs)}</span>
           <span className="stat-label">studied</span>
         </div>
@@ -66,6 +66,12 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
       </p>
 
       <StudyByDay hours={p.studyByHour} examDate={p.date} />
+      <StudyLog
+        courseId={courseId}
+        examId={examId}
+        entries={p.studyLog}
+        onChange={() => api.progress(courseId, examId).then(setP).catch((e) => setError(e.message))}
+      />
 
       <MockHistory mocks={p.mocks} goal={p.goal} />
 
@@ -262,7 +268,10 @@ function MockHistory({ mocks, goal }: { mocks: Mock[]; goal: number | null }) {
                   <td className="num" title={`${(m.durationMs / m.total / 1000).toFixed(0)} s per question`}>
                     {durationText(m.durationMs)}
                   </td>
-                  <td className="num hide-narrow">{m.unsure}</td>
+                  <td className="num hide-narrow">
+                    {m.unsure}
+                    {m.total > 0 && <span className="muted"> ({(Math.round((m.unsure / m.total) * 1000) / 10).toString()}%)</span>}
+                  </td>
                   <td className="num">
                     <a className="linkish small" href={`#/mock/${m.sessionId}`}>
                       Review
@@ -338,16 +347,20 @@ const dayKey = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padSt
 const minutesText = (m: number) => (m < 0.5 ? "—" : m < 60 ? `${Math.round(m)}m` : `${Math.floor(m / 60)}h ${String(Math.round(m % 60)).padStart(2, "0")}m`);
 
 /**
- * Minutes studied per day (in your time zone) for this exam, as bars: from your first study day,
- * or the last 21 days if that's longer ago, up to today. Hover a bar for the exact time.
+ * Minutes studied per day (in your time zone) for this exam, as stacked bars: time in TestEd
+ * (sessions, mock exams and the breaks after them) and time you logged by hand. From your first study
+ * day, or the last 21 days if that's longer ago, up to today. Hover a bar for the exact time.
  */
 function StudyByDay({ hours, examDate }: { hours: Progress["studyByHour"]; examDate: string }) {
   const [hover, setHover] = useState<number | null>(null);
   if (!hours.length) return null;
-  const perDay = new Map<string, number>();
+  const perDay = new Map<string, { app: number; logged: number }>();
   for (const h of hours) {
     const k = dayKey(new Date(`${h.hour}:00:00Z`));
-    perDay.set(k, (perDay.get(k) ?? 0) + h.ms / 60_000);
+    const cur = perDay.get(k) ?? { app: 0, logged: 0 };
+    cur.app += h.ms / 60_000;
+    cur.logged += h.loggedMs / 60_000;
+    perDay.set(k, cur);
   }
   const today = new Date();
   today.setHours(12, 0, 0, 0);
@@ -356,14 +369,17 @@ function StudyByDay({ hours, examDate }: { hours: Progress["studyByHour"]; examD
   const days = Array.from({ length: span }, (_, i) => {
     const d = new Date(today);
     d.setDate(today.getDate() - (span - 1 - i));
-    return { date: d, key: dayKey(d), min: perDay.get(dayKey(d)) ?? 0 };
+    const v = perDay.get(dayKey(d)) ?? { app: 0, logged: 0 };
+    return { date: d, key: dayKey(d), app: v.app, logged: v.logged, min: v.app + v.logged };
   });
   const max = Math.max(...days.map((d) => d.min), 1);
   // A round gridline value at or above the busiest day: 15, 30, 60, 90, 120… minutes.
   const top = [15, 30, 60, 90, 120, 180, 240, 300, 360, 480, 600].find((v) => v >= max) ?? Math.ceil(max / 60) * 60;
   const studied = days.filter((d) => d.min >= 0.5);
   const avg = studied.length ? studied.reduce((a, d) => a + d.min, 0) / studied.length : 0;
+  const anyLogged = days.some((d) => d.logged >= 0.5);
   const label = (d: Date) => d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  const split = (d: (typeof days)[number]) => (d.logged >= 0.5 ? ` (${minutesText(d.app)} in TestEd, ${minutesText(d.logged)} logged)` : "");
   const shown = hover != null ? days[hover] : null;
 
   return (
@@ -373,7 +389,7 @@ function StudyByDay({ hours, examDate }: { hours: Progress["studyByHour"]; examD
         <div className="study-chart-head small">
           {shown ? (
             <span>
-              <strong>{minutesText(shown.min)}</strong> <span className="muted">on {label(shown.date)}</span>
+              <strong>{minutesText(shown.min)}</strong> <span className="muted">on {label(shown.date)}{split(shown)}</span>
             </span>
           ) : (
             <span>
@@ -386,8 +402,13 @@ function StudyByDay({ hours, examDate }: { hours: Progress["studyByHour"]; examD
               )}
             </span>
           )}
+          {anyLogged && (
+            <span className="study-legend">
+              <span className="key app" /> In TestEd <span className="key logged" /> Logged
+            </span>
+          )}
         </div>
-        <div className="study-plot" role="img" aria-label={`Minutes studied per day over the last ${span} days. ${days.map((d) => `${label(d.date)}: ${minutesText(d.min)}`).join("; ")}`}>
+        <div className="study-plot" role="img" aria-label={`Minutes studied per day over the last ${span} days. ${days.map((d) => `${label(d.date)}: ${minutesText(d.min)}${split(d)}`).join("; ")}`}>
           <div className="study-grid" aria-hidden>
             <span className="study-grid-label">{minutesText(top)}</span>
           </div>
@@ -398,9 +419,12 @@ function StudyByDay({ hours, examDate }: { hours: Progress["studyByHour"]; examD
                 className={`study-col ${hover === i ? "on" : ""} ${d.key === examDate ? "exam" : ""}`}
                 onMouseEnter={() => setHover(i)}
                 onClick={() => setHover(hover === i ? null : i)}
-                title={`${label(d.date)}: ${minutesText(d.min)}`}
+                title={`${label(d.date)}: ${minutesText(d.min)}${split(d)}`}
               >
-                <div className="study-bar" style={{ height: `${(d.min / top) * 100}%` }} />
+                <div className="study-stack" style={{ height: `${(d.min / top) * 100}%` }}>
+                  {d.logged >= 0.5 && <div className="study-bar logged" style={{ flexGrow: d.logged }} />}
+                  {d.app >= 0.5 && <div className="study-bar app" style={{ flexGrow: d.app }} />}
+                </div>
               </div>
             ))}
           </div>
@@ -413,6 +437,127 @@ function StudyByDay({ hours, examDate }: { hours: Progress["studyByHour"]; examD
           ))}
         </div>
       </div>
+    </section>
+  );
+}
+
+/** Log study time spent outside TestEd (slides, textbook, notes), and see or remove what you've logged. */
+function StudyLog({
+  courseId,
+  examId,
+  entries,
+  onChange,
+}: {
+  courseId: string;
+  examId: string;
+  entries: Progress["studyLog"];
+  onChange: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [hours, setHours] = useState("");
+  const [mins, setMins] = useState("");
+  const [day, setDay] = useState(() => dayKey(new Date()));
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
+  const total = (Number(hours) || 0) * 60 + (Number(mins) || 0);
+  const ok = total >= 1 && total <= 16 * 60 && /^\d{4}-\d{2}-\d{2}$/.test(day) && day <= dayKey(new Date());
+
+  const save = async () => {
+    if (!ok || busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      // Midday local time on the chosen day, so it lands on that day in your time zone.
+      await api.logStudy({ courseId, examId, at: new Date(`${day}T12:00:00`).toISOString(), minutes: total, note: note.trim() || undefined });
+      setHours("");
+      setMins("");
+      setNote("");
+      setOpen(false);
+      onChange();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (id: number) => {
+    if (!confirm("Remove this logged study time?")) return;
+    try {
+      await api.deleteStudyLog(id);
+      onChange();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  const list = showAll ? entries : entries.slice(0, 5);
+
+  return (
+    <section className="section study-log">
+      <div className="study-log-head">
+        <h2 className="label">Study outside TestEd</h2>
+        {!open && (
+          <button className="linkish small" onClick={() => setOpen(true)}>
+            + Log study time
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="card study-log-form">
+          <div className="study-log-fields">
+            <label className="small">
+              Time
+              <span className="study-log-dur">
+                <input className="chip-input" inputMode="numeric" placeholder="0" value={hours} autoFocus onChange={(e) => setHours(e.target.value.replace(/\D/g, "").slice(0, 2))} aria-label="Hours" />
+                h
+                <input className="chip-input" inputMode="numeric" placeholder="45" value={mins} onChange={(e) => setMins(e.target.value.replace(/\D/g, "").slice(0, 3))} onKeyDown={(e) => e.key === "Enter" && save()} aria-label="Minutes" />
+                m
+              </span>
+            </label>
+            <label className="small">
+              Day
+              <input className="chip-input study-log-day" type="date" value={day} max={dayKey(new Date())} onChange={(e) => setDay(e.target.value)} />
+            </label>
+            <label className="small study-log-note">
+              What (optional)
+              <input className="chip-input" placeholder="Re-read chapter 14, reviewed L16 slides…" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+            </label>
+          </div>
+          <div className="study-log-actions">
+            <button className="primary" disabled={!ok || busy} onClick={save}>
+              Log {total >= 1 ? minutesText(total) : "time"}
+            </button>
+            <button className="linkish small" onClick={() => setOpen(false)}>
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      {error && <p className="error small">{error}</p>}
+      {entries.length > 0 ? (
+        <ul className="study-log-list">
+          {list.map((e) => (
+            <li key={e.id}>
+              <span className="study-log-when">{new Date(e.at).toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</span>
+              <strong>{minutesText(e.minutes)}</strong>
+              <span className="muted study-log-what">{e.note ?? ""}</span>
+              <button className="linkish small" onClick={() => remove(e.id)} aria-label="Remove this entry">
+                Remove
+              </button>
+            </li>
+          ))}
+          {entries.length > 5 && (
+            <li className="study-log-more">
+              <button className="linkish small" onClick={() => setShowAll((v) => !v)}>
+                {showAll ? "Show fewer" : `Show all ${entries.length}`}
+              </button>
+            </li>
+          )}
+        </ul>
+      ) : (
+        !open && <p className="muted small">Reviewing slides or re-reading the textbook? Log it here so it counts in your study time.</p>
+      )}
     </section>
   );
 }

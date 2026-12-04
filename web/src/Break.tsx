@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { api } from "./api.ts";
 
 // A quiet two-minute break between finishing and seeing your results. Resting without new input
 // right after studying helps what you just practised consolidate, so the results wait behind it.
@@ -85,11 +86,22 @@ const clock = (ms: number) => {
  * Shown in place of the results right after a session or mock exam: offers the break, runs the
  * countdown, rings the bell at the end, then hands over to the results (onDone).
  */
-export function BreakGate({ what, onDone }: { what: "session" | "mock exam"; onDone: () => void }) {
+export function BreakGate({ sessionId, what, onDone }: { sessionId: number; what: "session" | "mock exam"; onDone: () => void }) {
   const [phase, setPhase] = useState<"offer" | "break" | "over">("offer");
   const [endsAt, setEndsAt] = useState(0);
   const [nowMs, setNowMs] = useState(Date.now());
   const audio = useRef<AudioContext | null>(null);
+  // The break counts as study time: record how long it lasted, once, when it ends.
+  const recorded = useRef(false);
+  const record = (ms: number) => {
+    if (recorded.current || ms < 1000) return;
+    recorded.current = true;
+    api.recordBreak(sessionId, ms).catch(() => {});
+  };
+  useEffect(() => {
+    if (phase === "over") record(BREAK_MS);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [phase]);
   const primary = useRef<HTMLButtonElement>(null);
 
   useEffect(() => primary.current?.focus({ preventScroll: true }), [phase]);
@@ -122,7 +134,10 @@ export function BreakGate({ what, onDone }: { what: "session" | "mock exam"; onD
 
   const finish = () => {
     // Ending early stops the bell; after it has rung, let it fade out on its own.
-    if (phase === "break") void audio.current?.close().catch(() => {});
+    if (phase === "break") {
+      void audio.current?.close().catch(() => {});
+      record(BREAK_MS - Math.max(0, endsAt - Date.now())); // ended early: the part you took
+    }
     onDone();
   };
 

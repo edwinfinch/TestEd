@@ -10,7 +10,7 @@ import { changedSources, importAll, type ImportResult } from "./importer.ts";
 import { ensureReviewState } from "./scheduler.ts";
 import { exportTypedAnswers } from "./report.ts";
 import { hooksFor, saveHook } from "./hooks.ts";
-import { createMock, discardMock, mockPaper, setGoal, submitMock } from "./sessions.ts";
+import { createMock, deleteStudyLog, discardMock, logStudy, mockPaper, pauseSession, recordBreak, setGoal, submitMock } from "./sessions.ts";
 import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
@@ -112,6 +112,31 @@ app.get("/api/sessions/:id/review", (c) => {
   };
   return c.json(reviewAttempt(db, id(c.req.param("id")), { before: num("before"), after: num("after") }));
 });
+
+app.post("/api/sessions/:id/pause", async (c) => {
+  const body = await c.req.json();
+  return c.json(pauseSession(db, id(c.req.param("id")), !!body.paused));
+});
+
+app.post("/api/sessions/:id/break", async (c) => {
+  const body = await c.req.json();
+  return c.json(recordBreak(db, id(c.req.param("id")), Number(body.ms)));
+});
+
+app.post("/api/study-log", async (c) => {
+  const body = await c.req.json();
+  return c.json(
+    logStudy(db, {
+      courseId: String(body.courseId),
+      examId: String(body.examId),
+      at: String(body.at),
+      minutes: Number(body.minutes),
+      note: typeof body.note === "string" ? body.note : undefined,
+    }),
+  );
+});
+
+app.delete("/api/study-log/:id", (c) => c.json(deleteStudyLog(db, id(c.req.param("id")))));
 
 app.post("/api/sessions/:id/end", (c) => {
   endSession(db, id(c.req.param("id")));

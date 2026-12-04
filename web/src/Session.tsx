@@ -207,6 +207,20 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
     }
   }, [review, result, sessionId, exitReview]);
 
+  /** Pause or resume a timed session: the clock stops, the question is hidden, and paused time isn't study time. */
+  const togglePause = useCallback(async () => {
+    if (!item?.timer) return;
+    const pausing = !item.timer.pausedAt;
+    try {
+      const r = await api.pause(sessionId, pausing);
+      // Don't count the pause in how long you took to answer.
+      if (!pausing && item.timer.pausedAt) shownAt.current += Math.max(0, Date.now() - Date.parse(item.timer.pausedAt));
+      setItem((it) => it && it.timer && { ...it, timer: { ...it.timer, pausedAt: r.pausedAt, endsAt: r.endsAt } });
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, [item, sessionId]);
+
   const endEarly = async () => {
     if (!confirm("End this session now? Your answers so far are saved.")) return;
     await api.end(sessionId).catch(() => {});
@@ -228,8 +242,8 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
 
   // Keyboard: 1–6 or A–F choose · Q sure · W unsure · Enter check/next · Cmd-Z back · Cmd-Shift-Z forward.
   // The handler reads the latest state through a ref so fast typing never sees stale values.
-  const latest = useRef({ item, result, review, submit, loadNext, next, back, forward, exitReview, reveal, doReveal, gradeRecall, rewrite });
-  latest.current = { item, result, review, submit, loadNext, next, back, forward, exitReview, reveal, doReveal, gradeRecall, rewrite };
+  const latest = useRef({ item, result, review, submit, loadNext, next, back, forward, exitReview, reveal, doReveal, gradeRecall, rewrite, togglePause });
+  latest.current = { item, result, review, submit, loadNext, next, back, forward, exitReview, reveal, doReveal, gradeRecall, rewrite, togglePause };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const s = latest.current;
@@ -251,6 +265,14 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         return;
       }
       if (!s.item) return;
+      if (s.item.timer?.pausedAt) {
+        // Paused: Enter resumes; every other key waits.
+        if (enter) {
+          e.preventDefault();
+          s.togglePause();
+        }
+        return;
+      }
       if (s.item.presented.format === "recall") {
         // Typed recall: Enter shows the model answer (or moves on once graded); 1–3 grade yourself.
         if (enter) {
@@ -360,7 +382,7 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
   return (
     <div className="page session">
       {item.timer ? (
-        <TimedProgress position={item.position} timer={item.timer} onEnd={endEarly} />
+        <TimedProgress position={item.position} timer={item.timer} onEnd={endEarly} onPause={togglePause} />
       ) : (
         <>
           <div className="progress-row">
@@ -377,6 +399,10 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
         </>
       )}
       {note && <div className="banner">{note}</div>}
+      {item.timer?.pausedAt ? (
+        <PausedCard onResume={togglePause} />
+      ) : (
+      <>
 
       {rewrite ? (
         <RewriteCard
@@ -447,6 +473,8 @@ export function Session({ sessionId, startInReview = false }: { sessionId: numbe
           nextLabel="Next"
           onNext={() => loadNext()}
         />
+      )}
+      </>
       )}
       {error && <p className="error">{error}</p>}
       {toast && <div className="toast">{toast}</div>}
@@ -944,7 +972,32 @@ export function StrikeLabel({ letter, crossed }: { letter: string; crossed: bool
 
 /** Timed study: the question count so far and a countdown; the bar fills as the time runs out.
  *  The timer is hidden by default; "Show timer" brings it back (remembered in this browser). "Time's up" always shows. */
-function TimedProgress({ position, timer, onEnd }: { position: number; timer: { minutes: number; endsAt: string }; onEnd: () => void }) {
+/** Shown in place of the question while a timed session is paused. */
+function PausedCard({ onResume }: { onResume: () => void }) {
+  const ref = useRef<HTMLButtonElement>(null);
+  useEffect(() => ref.current?.focus({ preventScroll: true }), []);
+  return (
+    <section className="card paused-card">
+      <h2>Paused</h2>
+      <p className="muted small">The clock is stopped and this time isn't counted. The question is hidden until you come back.</p>
+      <button ref={ref} className="primary" onClick={onResume}>
+        Resume <kbd>↵</kbd>
+      </button>
+    </section>
+  );
+}
+
+function TimedProgress({
+  position,
+  timer,
+  onEnd,
+  onPause,
+}: {
+  position: number;
+  timer: { minutes: number; endsAt: string; pausedAt: string | null };
+  onEnd: () => void;
+  onPause: () => void;
+}) {
   const [now, setNow] = useState(() => Date.now());
   const [hidden, setHiddenState] = useState(() => {
     try {
@@ -964,14 +1017,21 @@ function TimedProgress({ position, timer, onEnd }: { position: number; timer: { 
     return () => window.clearInterval(t);
   }, []);
   const total = timer.minutes * 60_000;
-  const left = Math.max(0, Date.parse(timer.endsAt) - now);
+  const paused = !!timer.pausedAt;
+  // While paused the clock reads as it did when you paused.
+  const left = Math.max(0, Date.parse(timer.endsAt) - (paused ? Date.parse(timer.pausedAt!) : now));
   const mmss = `${Math.floor(left / 60_000)}:${String(Math.floor((left % 60_000) / 1000)).padStart(2, "0")}`;
   return (
     <>
       <div className="progress-row">
         <span className="muted small">
           Question {position}
-          {left <= 0 ? (
+          {paused ? (
+            <>
+              {" · "}
+              <span className="timer-paused">Paused{!hidden && ` with ${mmss} left`}</span>
+            </>
+          ) : left <= 0 ? (
             <>
               {" · "}
               <span className="timer-up">Time's up: finish this question</span>
@@ -989,6 +1049,11 @@ function TimedProgress({ position, timer, onEnd }: { position: number; timer: { 
           {left > 0 && (
             <button className="linkish small" onClick={() => setHidden(!hidden)}>
               {hidden ? "Show timer" : "Hide timer"}
+            </button>
+          )}
+          {(left > 0 || paused) && (
+            <button className="linkish small" onClick={onPause}>
+              {paused ? "Resume" : "Pause"}
             </button>
           )}
           <button className="linkish small" onClick={onEnd}>

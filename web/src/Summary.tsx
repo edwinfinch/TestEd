@@ -73,6 +73,7 @@ export function SummaryView({ sessionId }: { sessionId: number }) {
   if (resting && s?.answered)
     return (
       <BreakGate
+        sessionId={sessionId}
         what="session"
         onDone={() => {
           clearBreakOffer(sessionId);

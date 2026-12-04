@@ -17,6 +17,7 @@ export interface MergeResult {
   hooksAdded: number;
   hooksUpdated: number;
   goalsUpdated: number;
+  studyLogged: number;
   contentAdded: Record<string, number>;
   orphanAttempts: number; // answers to questions neither side has (kept, but they can't be scheduled)
   reviewsReplayed: Record<string, number>;
@@ -40,7 +41,7 @@ function insertRow(db: DB, table: string, row: Row, cols: string[], verb = "INSE
 export function mergeDatabases(db: DB, other: DB, opts: { dryRun?: boolean } = {}): MergeResult {
   const result: MergeResult = {
     sessionsAdded: 0, sessionsShared: 0, attemptsAdded: 0, flagsAdded: 0, hooksAdded: 0, hooksUpdated: 0,
-    goalsUpdated: 0, contentAdded: {}, orphanAttempts: 0, reviewsReplayed: {},
+    goalsUpdated: 0, studyLogged: 0, contentAdded: {}, orphanAttempts: 0, reviewsReplayed: {},
   };
 
   const run = () => {
@@ -178,6 +179,15 @@ export function mergeDatabases(db: DB, other: DB, opts: { dryRun?: boolean } = {
       if (!cur || g.updated_at > cur.updated_at) {
         insertRow(db, "exam_goals", g, columns(db, "exam_goals"), "INSERT OR REPLACE");
         result.goalsUpdated++;
+      }
+    }
+
+    // Study time you logged by hand: added unless the same entry is already here.
+    for (const l of other.prepare("SELECT * FROM study_log").all() as Row[]) {
+      const dup = db.prepare("SELECT 1 FROM study_log WHERE course_id = ? AND exam_id = ? AND at = ? AND created_at = ?").get(l.course_id, l.exam_id, l.at, l.created_at);
+      if (!dup) {
+        insertRow(db, "study_log", l, columns(db, "study_log").filter((c) => c !== "id"));
+        result.studyLogged++;
       }
     }
 

@@ -9,7 +9,7 @@ import { openDb, type DB } from "../server/db.ts";
 import { hooksFor, saveHook } from "../server/hooks.ts";
 import { importCourse } from "../server/importer.ts";
 import { mergeDatabases } from "../server/merge.ts";
-import { answer, createSession, currentItem, flagQuestion, setGoal } from "../server/sessions.ts";
+import { answer, createSession, currentItem, flagQuestion, logStudy, setGoal } from "../server/sessions.ts";
 
 afterEach(() => setClock(null));
 
@@ -65,6 +65,7 @@ test("merging two diverged copies keeps every answer once, in time order, and re
   saveHook(home, { courseId: "m", questionId: "C0.q1", scope: "concept", text: "Home hook" });
   setGoal(home, "m", "x", 0.85);
   setClock(new Date(2030, 1, 3, 11));
+  logStudy(home, { courseId: "m", examId: "x", at: "2030-02-03T15:00:00Z", minutes: 40, note: "slides" });
   flagQuestion(home, { courseId: "m", questionId: "C1.q2", reason: "ambiguous", note: "two answers" });
   study(laptop, new Date(2030, 1, 4, 14), 4, "a"); // Monday on the laptop (all wrong)
 
@@ -95,6 +96,8 @@ test("merging two diverged copies keeps every answer once, in time order, and re
   assert.deepEqual(hooksFor(laptop, "m", "C0.q2").map((h) => h.text), ["Home hook"]);
   assert.equal((laptop.prepare("SELECT goal FROM exam_goals").get() as { goal: number }).goal, 0.85);
   assert.equal((laptop.prepare("SELECT status FROM questions WHERE id = 'C1.q2'").get() as { status: string }).status, "flagged");
+  assert.equal(r.studyLogged, 1);
+  assert.equal(count(laptop, "study_log"), 1);
 
   // Merging the same copy again changes nothing.
   const again = mergeDatabases(laptop, home);
@@ -102,6 +105,7 @@ test("merging two diverged copies keeps every answer once, in time order, and re
   assert.equal(again.attemptsAdded, 0);
   assert.equal(again.flagsAdded, 0);
   assert.equal(again.hooksAdded + again.hooksUpdated, 0);
+  assert.equal(again.studyLogged, 0);
   assert.equal(count(laptop, "attempts"), before.laptop + before.home - shared);
 });
 
