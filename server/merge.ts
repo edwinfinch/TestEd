@@ -1,7 +1,7 @@
 // Merge another copy of the database (e.g. from a second computer) into this one, so study history
 // from both ends up in one place. Course content comes from the course files, so this side's
 // questions win; the other side only adds content this side lacks. Study history (sessions,
-// answers, flags, your memory hooks, goals) is unioned without duplicates, renumbered in time
+// answers, flags, your memory hooks, goals, completed exams) is unioned without duplicates, renumbered in time
 // order, and the spaced-repetition schedule is rebuilt from the combined answers.
 // Merging the same file twice changes nothing the second time.
 import { transaction, type DB } from "./db.ts";
@@ -18,6 +18,7 @@ export interface MergeResult {
   hooksUpdated: number;
   goalsUpdated: number;
   studyLogged: number;
+  resultsUpdated: number;
   contentAdded: Record<string, number>;
   orphanAttempts: number; // answers to questions neither side has (kept, but they can't be scheduled)
   reviewsReplayed: Record<string, number>;
@@ -41,7 +42,7 @@ function insertRow(db: DB, table: string, row: Row, cols: string[], verb = "INSE
 export function mergeDatabases(db: DB, other: DB, opts: { dryRun?: boolean } = {}): MergeResult {
   const result: MergeResult = {
     sessionsAdded: 0, sessionsShared: 0, attemptsAdded: 0, flagsAdded: 0, hooksAdded: 0, hooksUpdated: 0,
-    goalsUpdated: 0, studyLogged: 0, contentAdded: {}, orphanAttempts: 0, reviewsReplayed: {},
+    goalsUpdated: 0, studyLogged: 0, resultsUpdated: 0, contentAdded: {}, orphanAttempts: 0, reviewsReplayed: {},
   };
 
   const run = () => {
@@ -188,6 +189,15 @@ export function mergeDatabases(db: DB, other: DB, opts: { dryRun?: boolean } = {
       if (!dup) {
         insertRow(db, "study_log", l, columns(db, "study_log").filter((c) => c !== "id"));
         result.studyLogged++;
+      }
+    }
+
+    // Completed exams (grade, include toggle): the more recently edited one wins.
+    for (const r of other.prepare("SELECT * FROM exam_results").all() as Row[]) {
+      const cur = db.prepare("SELECT updated_at FROM exam_results WHERE course_id = ? AND exam_id = ?").get(r.course_id, r.exam_id) as Row | undefined;
+      if (!cur || r.updated_at > cur.updated_at) {
+        insertRow(db, "exam_results", r, columns(db, "exam_results"), "INSERT OR REPLACE");
+        result.resultsUpdated++;
       }
     }
 

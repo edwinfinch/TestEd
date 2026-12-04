@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type Progress } from "./api.ts";
 import { go } from "./App.tsx";
 import { durationText, pctText } from "./Home.tsx";
+import { EstimateLine } from "./Results.tsx";
 
 const TARGET = 0.9;
 
@@ -35,8 +36,23 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
         ← {p.courseName}
       </a>
       <h1 className="course-name">
-        {p.examName} <span className="muted exam-when">· {new Date(p.date + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}, {p.daysLeft >= 0 ? `${p.daysLeft} days left` : "past"}</span>
+        {p.examName} <span className="muted exam-when">· {new Date(p.date + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}, {p.result ? "complete" : p.daysLeft >= 0 ? `${p.daysLeft} days left` : "past"}</span>
       </h1>
+
+      {p.result ? (
+        <div className="banner">
+          <strong>Complete</strong>
+          {p.result.grade != null ? ` · grade ${pctText(p.result.grade)}` : " · grade pending"}
+          {p.goal != null && ` · goal ${pctText(p.goal)}`}. This page shows where things stand now; what TestEd showed going in is in{" "}
+          <a href="#/history">History and Statistics</a>.
+        </div>
+      ) : (
+        p.estimate && (
+          <section className="card estimate-card">
+            <EstimateLine estimate={p.estimate} goal={p.goal} pace />
+          </section>
+        )
+      )}
 
       <section className="card stat-grid">
         <div className="stat">
@@ -66,12 +82,12 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
       </p>
 
       <StudyByDay hours={p.studyByHour} examDate={p.date} />
-      <StudyLog
+      {!p.result && <StudyLog
         courseId={courseId}
         examId={examId}
         entries={p.studyLog}
         onChange={() => api.progress(courseId, examId).then(setP).catch((e) => setError(e.message))}
-      />
+      />}
 
       <MockHistory mocks={p.mocks} goal={p.goal} />
 
@@ -142,9 +158,11 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
       )}
 
       {error && <p className="error">{error}</p>}
-      <button className="primary big" onClick={startDaily} disabled={busy}>
-        Start daily review · 20 questions
-      </button>
+      {!p.result && (
+        <button className="primary big" onClick={startDaily} disabled={busy}>
+          Start daily review · 20 questions
+        </button>
+      )}
     </div>
   );
 }

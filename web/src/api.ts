@@ -1,8 +1,9 @@
 import type { MyHook } from "../../server/hooks.ts";
 import type { mockPaper } from "../../server/sessions.ts";
-import type { answer, currentItem, overview, progressFor, revealRecall, reviewAttempt, summary } from "../../server/sessions.ts";
+import type { answer, currentItem, revealRecall, reviewAttempt, summary } from "../../server/sessions.ts";
+import type { history, overviewWithEstimates, progressWithEstimate } from "../../server/results.ts";
 
-export type Overview = { courses: ReturnType<typeof overview>; import: ImportStatus; app: { version: string; commit: string | null; deployedAt: string | null } };
+export type Overview = { courses: ReturnType<typeof overviewWithEstimates>; import: ImportStatus; app: { version: string; commit: string | null; deployedAt: string | null } };
 export type CourseInfo = Overview["courses"][number];
 export type ExamInfo = CourseInfo["exams"][number];
 export type Current = ReturnType<typeof currentItem>;
@@ -10,7 +11,9 @@ export type Item = Extract<Current, { done: false }>;
 export type AnswerResult = ReturnType<typeof answer>;
 export type Summary = ReturnType<typeof summary>;
 export type Review = ReturnType<typeof reviewAttempt>;
-export type Progress = ReturnType<typeof progressFor>;
+export type Progress = ReturnType<typeof progressWithEstimate>;
+export type History = ReturnType<typeof history>;
+export type Estimate = NonNullable<ExamInfo["estimate"]>;
 export type Reveal = ReturnType<typeof revealRecall>;
 export type McqResult = Exclude<AnswerResult, { format: "recall" }>;
 export type RecallResult = Extract<AnswerResult, { format: "recall" }>;
@@ -72,6 +75,9 @@ export const api = {
   submitMock: (id: number, answers: { questionId: string; response: string | null; unsure: boolean; crossed: string[] }[]) =>
     call<MockPaper>("POST", `/api/mocks/${id}/submit`, { answers }),
   setGoal: (courseId: string, examId: string, goal: number | null) => call<{ goal: number | null }>("PUT", "/api/goals", { courseId, examId, goal }),
+  completeExam: (courseId: string, examId: string, grade: number | null) => call<{ ok: true }>("POST", "/api/results", { courseId, examId, grade }),
+  updateResult: (body: { courseId: string; examId: string; grade?: number | null; include?: boolean }) => call<{ ok: true }>("PATCH", "/api/results", body),
+  history: () => call<History>("GET", "/api/history"),
   hooks: (courseId: string, questionId: string) =>
     call<MyHook[]>("GET", `/api/hooks?${new URLSearchParams({ course: courseId, question: questionId })}`),
   saveHook: (body: { courseId: string; questionId: string; scope: "concept" | "question"; text: string }) => call<MyHook[]>("POST", "/api/hooks", body),

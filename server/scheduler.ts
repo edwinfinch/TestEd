@@ -150,6 +150,33 @@ export function rebuildReviewState(db: DB, courseId: string) {
   return n;
 }
 
+export interface ReplayAttempt {
+  session_id: number;
+  concept_id: string;
+  correct: number | null;
+  confidence: "sure" | "unsure" | null;
+  self_grade: string | null;
+  answered_at: string;
+  is_retest: number;
+}
+
+/**
+ * Replay answers into memory cards without touching the database, for "what did the model think on
+ * day X?". Same rule as rebuildReviewState: the first answer to a concept in a session is its review.
+ * Exam-date mode only moves due dates, which recall doesn't depend on, so it's left out.
+ * `cards` is updated in place, so a caller can replay a day at a time.
+ */
+export function replayInto(cards: Map<string, Card>, seen: Set<string>, attempts: ReplayAttempt[]) {
+  for (const a of attempts) {
+    const key = `${a.session_id}:${a.concept_id}`;
+    if (a.is_retest || seen.has(key) || a.correct == null) continue;
+    seen.add(key);
+    const at = new Date(a.answered_at);
+    const card = cards.get(a.concept_id) ?? createEmptyCard(at);
+    cards.set(a.concept_id, scheduler.next(card, at, RATING[gradeFor(!!a.correct, a.confidence, a.self_grade)]).card);
+  }
+}
+
 /** On startup: build cards for any course that has answers but no review state yet (e.g. after upgrading). */
 export function ensureReviewState(db: DB) {
   const courses = db

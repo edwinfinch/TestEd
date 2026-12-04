@@ -60,6 +60,7 @@ console.log(`  answers:  ${before.attempts} here + ${r.attemptsAdded} new from t
 if (r.flagsAdded) console.log(`  flags:    +${r.flagsAdded}`);
 if (r.hooksAdded || r.hooksUpdated) console.log(`  memory hooks: +${r.hooksAdded} new, ${r.hooksUpdated} updated (newer edit kept)`);
 if (r.goalsUpdated) console.log(`  grade goals: ${r.goalsUpdated} taken from the other copy (newer)`);
+if (r.resultsUpdated) console.log(`  completed exams: ${r.resultsUpdated} taken from the other copy (new or newer)`);
 if (r.studyLogged) console.log(`  logged study time: ${r.studyLogged} entr${r.studyLogged === 1 ? "y" : "ies"} added`);
 const content = Object.entries(r.contentAdded);
 if (content.length) console.log(`  course content only the other copy had: ${content.map(([t, n]) => `${n} ${t}`).join(", ")}`);

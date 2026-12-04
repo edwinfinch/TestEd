@@ -10,8 +10,9 @@ import { changedSources, importAll, type ImportResult } from "./importer.ts";
 import { ensureReviewState } from "./scheduler.ts";
 import { exportTypedAnswers } from "./report.ts";
 import { hooksFor, saveHook } from "./hooks.ts";
+import { completeExam, history, overviewWithEstimates, progressWithEstimate, updateResult } from "./results.ts";
 import { createMock, deleteStudyLog, discardMock, logStudy, mockPaper, pauseSession, recordBreak, setGoal, submitMock } from "./sessions.ts";
-import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, overview, progressFor, reviewAttempt, summary, UserError } from "./sessions.ts";
+import { answer, revealRecall, createSession, currentItem, endSession, flagQuestion, reviewAttempt, summary, UserError } from "./sessions.ts";
 
 const PORT = Number(process.env.PORT ?? 4317);
 if (!process.env.TESTER_DB && fs.existsSync(path.join(ROOT, ".deploy.json"))) {
@@ -64,9 +65,9 @@ const appVersion = (() => {
   }
 })();
 
-app.get("/api/overview", (c) => c.json({ courses: overview(db, (cid) => changedSources(db, cid)), import: describeImport(), app: appVersion }));
+app.get("/api/overview", (c) => c.json({ courses: overviewWithEstimates(db, (cid) => changedSources(db, cid)), import: describeImport(), app: appVersion }));
 
-app.get("/api/progress/:course/:exam", (c) => c.json(progressFor(db, c.req.param("course"), c.req.param("exam"))));
+app.get("/api/progress/:course/:exam", (c) => c.json(progressWithEstimate(db, c.req.param("course"), c.req.param("exam"))));
 
 app.post("/api/import", (c) => {
   lastImport = { at: new Date().toISOString(), results: importAll(db) };
@@ -190,6 +191,27 @@ app.put("/api/goals", async (c) => {
   const body = await c.req.json();
   return c.json(setGoal(db, String(body.courseId), String(body.examId), body.goal == null ? null : Number(body.goal)));
 });
+
+// Completed exams: mark one complete (grade now or pending), then enter the grade or include/exclude it.
+const gradeOf = (g: unknown) => (g == null ? null : Number(g));
+app.post("/api/results", async (c) => {
+  const body = await c.req.json();
+  return c.json(completeExam(db, { courseId: String(body.courseId), examId: String(body.examId), grade: gradeOf(body.grade) }));
+});
+
+app.patch("/api/results", async (c) => {
+  const body = await c.req.json();
+  return c.json(
+    updateResult(db, {
+      courseId: String(body.courseId),
+      examId: String(body.examId),
+      grade: "grade" in body ? gradeOf(body.grade) : undefined,
+      include: typeof body.include === "boolean" ? body.include : undefined,
+    }),
+  );
+});
+
+app.get("/api/history", (c) => c.json(history(db)));
 
 app.get("/api/hooks", (c) => c.json(hooksFor(db, String(c.req.query("course") ?? ""), String(c.req.query("question") ?? ""))));
 

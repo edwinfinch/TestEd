@@ -115,6 +115,17 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX study_log_by_exam ON study_log (course_id, exam_id, at);
   `,
+  // v0.7: exams (tests) you've sat. Marking one complete closes only that exam; its questions stay in
+  // the course for later exams that cover the same units. snapshot_json freezes what TestEd showed
+  // going into it, for the Estimated effort model. grade is a fraction (0–1), NULL while pending.
+  `
+  CREATE TABLE exam_results (
+    course_id TEXT NOT NULL, exam_id TEXT NOT NULL, completed_at TEXT NOT NULL,
+    grade REAL, graded_at TEXT, include_in_estimates INTEGER NOT NULL DEFAULT 1,
+    snapshot_json TEXT NOT NULL, snapshot_version INTEGER NOT NULL, updated_at TEXT NOT NULL,
+    PRIMARY KEY (course_id, exam_id)
+  );
+  `,
 ];
 
 export function openDb(file = DEFAULT_DB_PATH): DB {

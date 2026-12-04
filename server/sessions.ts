@@ -48,6 +48,22 @@ function loadExam(course: Course, examId: string): Exam {
   return exam;
 }
 
+/** Whether you've marked this exam complete (server/results.ts), and its grade so far. */
+export function completedResult(db: DB, courseId: string, examId: string) {
+  const r = db.prepare("SELECT completed_at, grade FROM exam_results WHERE course_id = ? AND exam_id = ?").get(courseId, examId) as
+    | { completed_at: string; grade: number | null }
+    | undefined;
+  return r ? { completedAt: r.completed_at, grade: r.grade == null ? null : Number(r.grade) } : null;
+}
+
+/** A completed exam takes no new sessions or mock exams. Its questions stay available to other exams that cover the same units. */
+function assertOpen(db: DB, courseId: string, examId: string) {
+  if (completedResult(db, courseId, examId))
+    throw new UserError("This exam is complete, so it takes no new sessions. Its questions are still used by any later exam that covers the same lectures.");
+}
+
+export { loadExam };
+
 const isAvailable = (u: Unit) => (u.status ?? "complete") !== "planned";
 const testedUnits = (course: Course, exam: Exam) => course.units.filter((u) => isAvailable(u) && isTestedIn(exam, u));
 
@@ -263,6 +279,7 @@ export function createSession(db: DB, opts: CreateOptions) {
   if (!Number.isInteger(size) || size < 1 || size > 200) throw new UserError("Session size must be between 1 and 200.");
   const course = loadCourse(db, opts.courseId);
   const exam = loadExam(course, opts.examId);
+  assertOpen(db, course.id, exam.id);
   const at = clock();
   const units = kind === "daily" ? undefined : opts.units;
   if (!loadCandidates(db, course, exam, at, units).length)
@@ -876,19 +893,7 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
         const units = course.units.filter((u) => exam.units.includes(u.id));
         const tested = units.filter((u) => isTestedIn(exam, u));
         // First-try scores of the five most recent sessions for this exam (for the home screen).
-        const recent = (db
-          .prepare(
-            `SELECT s.id, MAX(a.answered_at) AS at, SUM(a.correct) AS correct, COUNT(*) AS total
-             FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0 AND a.format = 'mcq'
-             WHERE s.course_id = ? AND s.exam_id = ? AND s.kind != 'mock' GROUP BY s.id ORDER BY s.id DESC LIMIT ${RECENT_SESSIONS}`,
-          )
-          .all(id, exam.id) as { id: number; at: string; correct: number; total: number }[]).map((r) => ({
-          sessionId: Number(r.id),
-          at: r.at,
-          correct: Number(r.correct),
-          total: Number(r.total),
-          pct: Number(r.correct) / Number(r.total),
-        }));
+        const recent = recentSessions(db, id, exam.id);
         const mocks = db
           .prepare(
             `SELECT s.id, s.ended_at, (SELECT SUM(correct) FROM attempts WHERE session_id = s.id) AS correct, s.size
@@ -897,6 +902,7 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
           .all(id, exam.id) as { id: number; ended_at: string | null; correct: number | null; size: number }[];
         const lastMock = mocks.find((m) => m.ended_at);
         return {
+          result: completedResult(db, id, exam.id),
           mockDefaultSize: lastMockSize(db, id, exam.id),
           goal: goalFor(db, id, exam.id),
           realExamSize: exam.format?.questions ?? null,
@@ -934,7 +940,7 @@ export function overview(db: DB, changed: (courseId: string) => string[]) {
  * Predicted exam-day recall weighted by the exam's content mix: each tested kind counts for its
  * share of the exam (e.g. lectures 85%, readings 15%), however many concepts it has.
  */
-function mixWeighted(exam: Exam, cands: Candidate[]): number | null {
+export function mixWeighted(exam: Exam, cands: Pick<Candidate, "kind" | "recallAtExam">[]): number | null {
   const kinds = [...new Set(cands.map((c) => c.kind))];
   const shares = kinds.map((k) => exam.contentMix[k] ?? 0);
   const total = shares.reduce((a, b) => a + b, 0);
@@ -947,6 +953,23 @@ function mixWeighted(exam: Exam, cands: Candidate[]): number | null {
 }
 
 export const RECENT_SESSIONS = 5;
+
+/** First-try multiple-choice scores of your latest sessions for an exam (not mocks), newest first; answers before `before` only, if given. */
+export function recentSessions(db: DB, courseId: string, examId: string, before?: string) {
+  return (db
+    .prepare(
+      `SELECT s.id, MAX(a.answered_at) AS at, SUM(a.correct) AS correct, COUNT(*) AS total
+       FROM sessions s JOIN attempts a ON a.session_id = s.id AND a.is_retest = 0 AND a.format = 'mcq' AND a.answered_at < ?
+       WHERE s.course_id = ? AND s.exam_id = ? AND s.kind != 'mock' GROUP BY s.id ORDER BY s.id DESC LIMIT ${RECENT_SESSIONS}`,
+    )
+    .all(before ?? "9999", courseId, examId) as { id: number; at: string; correct: number; total: number }[]).map((r) => ({
+    sessionId: Number(r.id),
+    at: r.at,
+    correct: Number(r.correct),
+    total: Number(r.total),
+    pct: Number(r.correct) / Number(r.total),
+  }));
+}
 
 /**
  * First-try score over your last few sessions together: every question counts once, so one short,
@@ -977,12 +1000,13 @@ export function studyTime(db: DB, courseId: string, examId: string): number {
  * - `ms`: time in TestEd: each gap up to an answer, minus any time the session was paused, capped as
  *   above and credited to the answer's hour; plus the quiet break after a session or mock.
  * - `loggedMs`: time you logged by hand for study outside TestEd.
+ * - `breakMs`: how much of `ms` was breaks (already counted in `ms`).
  */
-export function studyTimeByHour(db: DB, courseId: string, examId: string): { hour: string; ms: number; loggedMs: number }[] {
-  const byHour = new Map<string, { ms: number; loggedMs: number }>();
-  const add = (t: number, ms: number, key: "ms" | "loggedMs") => {
+export function studyTimeByHour(db: DB, courseId: string, examId: string): { hour: string; ms: number; loggedMs: number; breakMs: number }[] {
+  const byHour = new Map<string, { ms: number; loggedMs: number; breakMs: number }>();
+  const add = (t: number, ms: number, key: "ms" | "loggedMs" | "breakMs") => {
     const hour = new Date(t).toISOString().slice(0, 13);
-    const cur = byHour.get(hour) ?? { ms: 0, loggedMs: 0 };
+    const cur = byHour.get(hour) ?? { ms: 0, loggedMs: 0, breakMs: 0 };
     cur[key] += ms;
     byHour.set(hour, cur);
   };
@@ -1009,7 +1033,10 @@ export function studyTimeByHour(db: DB, courseId: string, examId: string): { hou
   }
   for (const s of sessions) {
     const b = JSON.parse(s.settings_json ?? "{}").break as { at: string; ms: number } | undefined;
-    if (b && b.ms > 0) add(Date.parse(b.at), Math.min(BREAK_CAP_MS, b.ms), "ms");
+    if (b && b.ms > 0) {
+      add(Date.parse(b.at), Math.min(BREAK_CAP_MS, b.ms), "ms");
+      add(Date.parse(b.at), Math.min(BREAK_CAP_MS, b.ms), "breakMs"); // the part of ms that was breaks
+    }
   }
   for (const l of db.prepare("SELECT at, minutes FROM study_log WHERE course_id = ? AND exam_id = ?").all(courseId, examId) as { at: string; minutes: number }[])
     add(Date.parse(l.at), Number(l.minutes) * 60_000, "loggedMs");
@@ -1153,6 +1180,7 @@ export function createMock(db: DB, courseId: string, examId: string, size = MOCK
   if (!Number.isInteger(size) || size < 1 || size > 200) throw new UserError("A mock exam must have between 1 and 200 questions.");
   const course = loadCourse(db, courseId);
   const exam = loadExam(course, examId);
+  assertOpen(db, course.id, exam.id);
   const at = clock();
   const all = loadCandidates(db, course, exam, at);
   const cands = all.filter((c) => c.questions.some((q) => q.format === "mcq"));

@@ -36,6 +36,10 @@ After a session or mock exam, TestEd offers a two-minute break (a countdown and 
 
 The progress page's **Coverage** section shows which slides, pages or sections have questions, and lists the gaps to skim yourself or ask Claude to cover.
 
+## Completed exams and Estimated effort
+
+When an exam (test) is over, **Mark it complete** on the home screen, with your grade or with the grade pending until it's released. It moves to **History and Statistics** (in the header) and takes no more sessions; nothing is deleted, and its questions stay available to any later test that covers the same lectures. Once you have a graded exam, every upcoming exam with a grade goal shows its **Estimated effort**: about how many more hours of study the goal needs, with a likely range and how confident it is. It learns from your completed exams: how your grades compared with what TestEd showed going in, and how your readiness grew with hours studied. History and Statistics shows the details, and lets you leave out an exam you mostly prepared for outside TestEd.
+
 ## Spaced review
 
 Each concept has an FSRS memory card. Daily review asks what's due, then new concepts, then whatever is at risk before the exam. The progress page (**View progress** on the home screen) shows predicted exam-day recall per lecture.
@@ -55,7 +59,7 @@ npm run merge-db -- <path to the other tester.db> --dry-run   # see what would c
 npm run merge-db -- <path to the other tester.db>
 ```
 
-Sessions, answers, flags, memory hooks and grade goals from both copies are combined without duplicates, and the review schedule is rebuilt from all answers in time order. This copy is backed up to `data/backups/` first, and merging the same file twice changes nothing. Course content comes from this computer's `courses/` files. Afterwards, copy the merged `data/tester.db` and `courses/` back to the other computer before studying there again.
+Sessions, answers, flags, memory hooks, grade goals, logged study time and completed exams from both copies are combined without duplicates, and the review schedule is rebuilt from all answers in time order. This copy is backed up to `data/backups/` first, and merging the same file twice changes nothing. Course content comes from this computer's `courses/` files. Afterwards, copy the merged `data/tester.db` and `courses/` back to the other computer before studying there again.
 
 ## Running on a server
 

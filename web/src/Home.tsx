@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { api, type CourseInfo, type ExamInfo, type Overview } from "./api.ts";
 import { go } from "./App.tsx";
 import { storeKey as mockStoreKey } from "./Mock.tsx";
+import { CompleteExam, EstimateLine, PendingGrade } from "./Results.tsx";
 
 const SIZES = [10, 20, 30, 40];
 const MINUTES = [10, 20, 30, 45, 60];
@@ -37,6 +38,9 @@ function coverageLines(exam: ExamInfo): string[] {
   }
   return lines;
 }
+
+/** Exams you haven't marked complete: the only ones you can study for. */
+const openExams = (c: CourseInfo) => c.exams.filter((e) => !e.result);
 
 function daysText(d: number) {
   if (d < 0) return "past";
@@ -117,15 +121,16 @@ export function Home() {
         } catch {
           /* storage can be unavailable */
         }
-        const soonest = (x: CourseInfo) => Math.min(...x.exams.filter((e) => e.daysLeft >= 0).map((e) => e.daysLeft), 9999);
+        const soonest = (x: CourseInfo) => Math.min(...openExams(x).filter((e) => e.daysLeft >= 0).map((e) => e.daysLeft), 9999);
         const c =
           d.courses.find((x) => x.id === courseId) ??
           d.courses.find((x) => x.id === remembered) ??
           d.courses.slice().sort((a, b) => soonest(a) - soonest(b))[0];
         if (c) {
           setCourseId(c.id);
-          const upcoming = c.exams.filter((e) => e.daysLeft >= 0).sort((a, b) => a.daysLeft - b.daysLeft)[0] ?? c.exams[0];
-          setExamId((prev) => (c.exams.some((e) => e.id === prev) ? prev : (upcoming?.id ?? null)));
+          const open = openExams(c);
+          const upcoming = open.filter((e) => e.daysLeft >= 0).sort((a, b) => a.daysLeft - b.daysLeft)[0] ?? open[0];
+          setExamId((prev) => (open.some((e) => e.id === prev) ? prev : (upcoming?.id ?? null)));
           if (!custom) setSize(c.defaultSize);
         }
       })
@@ -137,7 +142,7 @@ export function Home() {
   }, []);
 
   const course: CourseInfo | undefined = data?.courses.find((c) => c.id === courseId);
-  const exam = course?.exams.find((e) => e.id === examId);
+  const exam = course?.exams.find((e) => e.id === examId && !e.result);
   // Each exam's mock defaults to the length you chose last time for it (50 before your first).
   useEffect(() => {
     if (!exam) return;
@@ -215,7 +220,7 @@ export function Home() {
                 className={`chip ${c.id === courseId ? "on" : ""}`}
                 onClick={() => {
                   setCourseId(c.id);
-                  setExamId(c.exams.filter((e) => e.daysLeft >= 0).sort((a, b) => a.daysLeft - b.daysLeft)[0]?.id ?? c.exams[0]?.id ?? null);
+                  setExamId(openExams(c).filter((e) => e.daysLeft >= 0).sort((a, b) => a.daysLeft - b.daysLeft)[0]?.id ?? openExams(c)[0]?.id ?? null);
                   setChosenUnits([]);
                   try {
                     localStorage.setItem("tested.course", c.id);
@@ -235,9 +240,19 @@ export function Home() {
         <>
           <section className="section">
             <h1 className="course-name">{course.name}</h1>
+            {course.exams
+              .filter((e) => e.result && e.result.grade == null)
+              .map((e) => (
+                <PendingGrade key={e.id} courseId={course.id} exam={e} onDone={load} />
+              ))}
             <h2 className="label">Exam</h2>
+            {!openExams(course).length && (
+              <p className="muted">
+                Every exam in this course is complete. Your results are in <a href="#/history">History and Statistics</a>.
+              </p>
+            )}
             <div className="exam-list">
-              {course.exams.map((e) => (
+              {openExams(course).map((e) => (
                 <button key={e.id} className={`exam ${e.id === examId ? "on" : ""}`} onClick={() => setExamId(e.id)}>
                   <div className="exam-head">
                     <span className="exam-name">{e.name}</span>
@@ -261,6 +276,15 @@ export function Home() {
             </div>
             {exam && (
               <>
+                {exam.daysLeft <= 0 && (
+                  <CompleteExam
+                    key={`prompt-${exam.id}`}
+                    courseId={course.id}
+                    exam={exam}
+                    onDone={load}
+                    prompt={exam.daysLeft === 0 ? `${exam.name} is today. Once you've written it:` : `${exam.name} was on ${new Date(exam.date + "T00:00").toLocaleDateString(undefined, { month: "short", day: "numeric" })}. Done with it?`}
+                  />
+                )}
                 <div className="exam-links">
                   <a className="linkish" href={`#/progress/${course.id}/${exam.id}`}>
                     View progress →
@@ -268,6 +292,7 @@ export function Home() {
                   <button className="linkish" onClick={() => setShowUnits((v) => !v)}>
                     {showUnits ? "Hide" : "Show"} units
                   </button>
+                  {exam.daysLeft > 0 && <CompleteExam key={`link-${exam.id}`} courseId={course.id} exam={exam} onDone={load} />}
                 </div>
                 {showUnits && (
                   <table className="units">
@@ -289,6 +314,8 @@ export function Home() {
             )}
           </section>
 
+          {exam && (
+          <>
           <section className="section">
             <h2 className="label">Session type</h2>
             <div className="chips">
@@ -383,6 +410,7 @@ export function Home() {
               <h2 className="label">Mock exam</h2>
               <p className="muted small">A full paper in the exam's mix, on one page, marked at the end.</p>
               <GoalVsMock courseId={course.id} exam={exam} onSaved={load} />
+              <EstimateLine estimate={exam.estimate} goal={exam.goal} />
               {exam.openMockId ? (
                 <div className="mock-row">
                   <button className="secondary big" disabled={busy} onClick={startMock}>
@@ -419,6 +447,8 @@ export function Home() {
                 </div>
               )}
             </section>
+          )}
+          </>
           )}
         </>
       )}

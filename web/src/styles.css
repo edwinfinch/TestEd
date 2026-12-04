@@ -415,8 +415,10 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
   .mock-q.is-unsure { margin: 0 -10px; padding-left: 10px; padding-right: 10px; }
 }
 
-.signout { margin-left: auto; text-decoration: none; }
-.signout:hover { text-decoration: underline; }
+.topnav { margin-left: auto; display: flex; gap: 18px; align-items: baseline; }
+.topnav a { color: var(--muted); text-decoration: none; }
+.topnav a:hover, .topnav a.on { color: var(--text); }
+.topnav a:hover { text-decoration: underline; }
 .topbar { display: flex; align-items: center; }
 
 /* v0.5: session length by questions or minutes */
@@ -503,3 +505,36 @@ button:focus-visible, .chip-input:focus-visible { outline: 2px solid var(--accen
 .study-log-when { color: var(--muted); min-width: 92px; font-variant-numeric: tabular-nums; }
 .study-log-what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .study-log-more { justify-content: center; }
+
+/* v0.7: completed exams, Estimated effort, History and Statistics */
+.estimate { margin-top: 10px; line-height: 1.5; }
+.estimate-label { display: inline-block; margin-right: 6px; font-size: 11px; font-weight: 650; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+.estimate-pace { display: block; margin-top: 2px; }
+.estimate-card { padding: 14px 18px; }
+.estimate-card .estimate { margin-top: 0; font-size: 15px; }
+.complete-prompt { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; margin-top: 12px; }
+.complete-card { margin-top: 12px; }
+.complete-card h2 { margin: 0 0 6px; font-size: 17px; }
+.complete-actions { display: flex; align-items: center; gap: 10px 14px; flex-wrap: wrap; }
+.grade-input { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grade-input .chip-input { width: 72px; padding: 4px 10px; }
+.pending-grade { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.history-table-wrap { overflow-x: auto; }
+.history-table td:first-child a { color: var(--text); font-weight: 600; text-decoration: none; }
+.history-table td:first-child a:hover { text-decoration: underline; }
+.history-table tr.excluded td { opacity: 0.55; }
+.history-table tr.excluded td:last-child { opacity: 1; }
+.history-table .grade-value { font-weight: 650; color: var(--text); }
+.history-table .grade-input { justify-content: flex-end; }
+.stat-num.up { color: var(--good); }
+.stat-num.down { color: var(--bad); }
+.how-card p { margin: 0 0 10px; }
+.how-card p + table, .how-card .curve-chart { margin-bottom: 18px; }
+.calib-table { margin-bottom: 18px; }
+.curve-dot { fill: var(--chart-app); opacity: 0.75; stroke: var(--surface); stroke-width: 1.5; }
+.curve-axis-label { text-align: center; margin-top: -4px; }
+@media (max-width: 640px) {
+  .history-table th:nth-child(4), .history-table td:nth-child(4), .history-table th:nth-child(5), .history-table td:nth-child(5) { display: none; }
+}
+.exam-links { flex-wrap: wrap; }
+.exam-links .complete-card { flex-basis: 100%; margin-bottom: 0; }
