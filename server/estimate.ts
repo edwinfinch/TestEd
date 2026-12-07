@@ -187,3 +187,29 @@ export function estimate(model: Model, input: EstimateInput): Estimate {
     confidence,
   };
 }
+
+/** Your mock answers for an exam, split by how sure you were (blanks left out). */
+export interface MockConfidence {
+  sure: { correct: number; total: number };
+  unsure: { correct: number; total: number };
+}
+
+/**
+ * A grade predicted from how sure you were on the real exam: each sure question counts at your mock
+ * accuracy when sure, each unsure one at your mock accuracy when unsure. Null when the mocks don't
+ * have answers of a kind the exam needs (e.g. you were unsure on the exam but never on a mock).
+ */
+export function confidencePrediction(questions: number | null, unsure: number | null, mocks: MockConfidence | null | undefined) {
+  if (!mocks || questions == null || unsure == null || questions < 1) return null;
+  const sure = questions - unsure;
+  if ((sure > 0 && !mocks.sure.total) || (unsure > 0 && !mocks.unsure.total)) return null;
+  const sureAcc = mocks.sure.total ? mocks.sure.correct / mocks.sure.total : 0;
+  const unsureAcc = mocks.unsure.total ? mocks.unsure.correct / mocks.unsure.total : 0;
+  return { grade: (sure * sureAcc + unsure * unsureAcc) / questions, sureAccuracy: mocks.sure.total ? sureAcc : null, unsureAccuracy: mocks.unsure.total ? unsureAcc : null };
+}
+
+/** Share of answered mock questions you marked unsure. */
+export const mockUnsureRate = (m: MockConfidence | null | undefined) => {
+  const n = m ? m.sure.total + m.unsure.total : 0;
+  return n ? m!.unsure.total / n : null;
+};

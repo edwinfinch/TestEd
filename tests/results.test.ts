@@ -6,11 +6,11 @@ import path from "node:path";
 import { afterEach, test } from "node:test";
 import { setClock } from "../server/clock.ts";
 import { openDb, type DB } from "../server/db.ts";
-import { calibrate, choosePredictor, courseCalibration, estimate, fitCurve, hoursFor, readinessAt, type GradedExam } from "../server/estimate.ts";
+import { calibrate, choosePredictor, confidencePrediction, courseCalibration, estimate, fitCurve, hoursFor, readinessAt, type GradedExam } from "../server/estimate.ts";
 import { importCourse } from "../server/importer.ts";
 import { mergeDatabases } from "../server/merge.ts";
 import { buildModel, completeExam, history, overviewWithEstimates, progressWithEstimate, updateResult } from "../server/results.ts";
-import { answer, createMock, createSession, currentItem, examProgress, loadCourse, logStudy, setGoal } from "../server/sessions.ts";
+import { answer, createMock, createSession, currentItem, examProgress, loadCourse, logStudy, setGoal, submitMock } from "../server/sessions.ts";
 
 afterEach(() => setClock(null));
 
@@ -194,7 +194,7 @@ test("grades, the include toggle, history and the estimate on the home screen", 
 
   completeExam(db, { courseId: "r", examId: "t1", grade: null });
   assert.equal(home().find((e) => e.id === "t1")!.estimate, null); // completed: no estimate
-  assert.deepEqual(home().find((e) => e.id === "t1")!.result, { completedAt: home().find((e) => e.id === "t1")!.result!.completedAt, grade: null });
+  assert.equal(home().find((e) => e.id === "t1")!.result!.grade, null);
   assert.equal(buildModel(db).graded.length, 0); // pending grades don't calibrate anything
 
   updateResult(db, { courseId: "r", examId: "t1", grade: 0.78 });
@@ -232,4 +232,59 @@ test("merging copies keeps the newer completed-exam record", () => {
   assert.equal(r.resultsUpdated, 1);
   assert.equal(history(a).exams[0].grade, 0.88);
   assert.equal(mergeDatabases(a, b).resultsUpdated, 0);
+});
+
+// ---------- v0.8: question counts and how sure you were ----------
+
+test("a grade predicted from how sure you were, at your mock accuracy for sure and unsure answers", () => {
+  const mocks = { sure: { correct: 48, total: 50 }, unsure: { correct: 6, total: 10 } }; // 96% sure, 60% unsure
+  const p = confidencePrediction(40, 6, mocks)!;
+  assert.ok(Math.abs(p.grade - (34 * 0.96 + 6 * 0.6) / 40) < 1e-12);
+  assert.equal(p.sureAccuracy, 0.96);
+  assert.equal(p.unsureAccuracy, 0.6);
+  assert.ok(Math.abs(confidencePrediction(40, 0, { sure: mocks.sure, unsure: { correct: 0, total: 0 } })!.grade - 0.96) < 1e-12); // never unsure: fine
+  assert.equal(confidencePrediction(40, 6, { sure: mocks.sure, unsure: { correct: 0, total: 0 } }), null); // unsure on the exam, never on a mock
+  assert.equal(confidencePrediction(null, 6, mocks), null);
+  assert.equal(confidencePrediction(40, null, mocks), null);
+});
+
+function handInMock(db: DB, at: Date, size: number, plan: (i: number) => { response: string; unsure: boolean }) {
+  setClock(at);
+  const { sessionId } = createMock(db, "r", "t1", size);
+  const queue = JSON.parse((db.prepare("SELECT queue_json FROM sessions WHERE id = ?").get(sessionId) as { queue_json: string }).queue_json) as { questionId: string }[];
+  setClock(new Date(at.getTime() + 20 * 60_000));
+  submitMock(db, sessionId, queue.map((q, i) => ({ questionId: q.questionId, ...plan(i), crossed: [] })));
+}
+
+test("the exam's question and unsure counts: saved, checked, and turned into a predicted grade from your mocks", () => {
+  const db = freshDb();
+  study(db, "t1", new Date(2030, 1, 25, 10), 8);
+  // Mock: 6 sure (5 right), 2 unsure (1 right) → sure 83%, unsure 50%.
+  handInMock(db, new Date(2030, 1, 27, 10), 8, (i) => ({ response: i === 0 || i === 7 ? "a" : "b", unsure: i >= 6 }));
+  // A mock after the cutoff doesn't count.
+  study(db, "t1", new Date(2030, 1, 28, 9), 1);
+
+  setClock(new Date(2030, 2, 1, 20));
+  assert.throws(() => completeExam(db, { courseId: "r", examId: "t1", questions: 40, unsure: 41 }), /more questions/);
+  assert.throws(() => completeExam(db, { courseId: "r", examId: "t1", unsure: 3 }), /how many questions/);
+  const snap = completeExam(db, { courseId: "r", examId: "t1", questions: 40, unsure: 10 }).snapshot;
+  assert.deepEqual(snap.mockConfidence, { sure: { correct: 5, total: 6 }, unsure: { correct: 1, total: 2 } });
+
+  const home = overviewWithEstimates(db, () => [])[0].exams.find((e) => e.id === "t1")!;
+  assert.equal(home.result!.questions, 40);
+  assert.equal(home.result!.unsure, 10);
+  assert.ok(Math.abs(home.result!.confidence.prediction!.grade - (30 * (5 / 6) + 10 * 0.5) / 40) < 1e-12);
+  assert.equal(home.result!.confidence.unsureRate, 0.25);
+  assert.equal(home.result!.confidence.mockUnsureRate, 0.25);
+
+  // Counts can be changed later; the grade comes separately.
+  updateResult(db, { courseId: "r", examId: "t1", unsure: 4 });
+  assert.throws(() => updateResult(db, { courseId: "r", examId: "t1", questions: 3 }), /more questions/);
+  assert.equal(history(db).mockAccuracy.length, 0); // no grade yet
+  updateResult(db, { courseId: "r", examId: "t1", grade: 0.8 });
+  const h = history(db);
+  assert.equal(h.exams[0].unsure, 4);
+  assert.equal(h.mockAccuracy.length, 1);
+  assert.ok(Math.abs(h.mockAccuracy[0].predicted - (36 * (5 / 6) + 4 * 0.5) / 40) < 1e-12);
+  assert.equal(buildModel(db).graded.length, 1); // the prediction never stands in for a real grade
 });

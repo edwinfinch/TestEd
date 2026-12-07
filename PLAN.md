@@ -532,6 +532,11 @@ As built:
   3. Estimate: predicted grade now = predictor + offset; in recall terms, now = predicted grade − recall offset and target = goal − recall offset; hours = (h(target) − h(now)) × concepts, with the range from now ± spread. "On track" when the predicted grade already meets the goal; "unlikely with more hours alone" when the target is at or above the ceiling. Confidence: low (1 graded exam), medium (2), good (3+).
 - **History and Statistics** (`#/history`, linked in the header): totals, every completed exam with grade, what TestEd showed going in, hours and hours per concept, the include toggle, and how the estimate works (calibration table and the learning-curve chart).
 
+**v0.8 (built 2026-12-07):**
+- Marking an exam complete also takes how many questions it had (pre-filled from `format.questions`) and how many you were unsure of (`exam_results.exam_questions` / `exam_unsure`, migration 8); both are optional, can be entered before the grade, and can be edited later from the pending-grade banner or History and Statistics.
+- The snapshot (version 2) keeps your mock answers for the exam before the cutoff, split by sure / unsure (`mockConfidence`; older snapshots work it out from the cutoff). Predicted grade from confidence = (sure questions × mock accuracy when sure + unsure questions × mock accuracy when unsure) ÷ questions, shown while the grade is pending and beside it after.
+- History and Statistics: an Unsure column (exam vs mocks) and a Mock accuracy section comparing the confidence-based prediction with the real grade. Shown alongside Estimated effort, not used in it: the estimate learns only from real grades.
+
 **Later, not planned yet:** more question formats, Claude grading typed answers through the API.
 
 ### Timeline for PSYCH 257 Test 3 (Dec 7, 2026; 14 days from Nov 23)

@@ -111,13 +111,52 @@ export function GradeInput({ initial, onSave, onCancel, saveLabel = "Save grade"
   );
 }
 
-/** Marking an exam complete: enter the grade now, or leave it pending until it's released. */
-export function CompleteExam({ courseId, exam, onDone, prompt }: { courseId: string; exam: { id: string; name: string }; onDone: () => void; prompt?: string }) {
+const countOk = (t: string) => t === "" || /^\d{1,4}$/.test(t);
+
+/** "34 / 40 sure": the real exam's question count and how many you were unsure of. */
+function CountFields({ questions, unsure, setQuestions, setUnsure }: { questions: string; unsure: string; setQuestions: (v: string) => void; setUnsure: (v: string) => void }) {
+  const digits = (v: string) => v.replace(/\D/g, "").slice(0, 4);
+  return (
+    <span className="count-fields">
+      <label className="small">
+        Questions on the exam{" "}
+        <input className={`chip-input ${questions ? "on" : ""}`} inputMode="numeric" value={questions} placeholder="40" onChange={(e) => setQuestions(digits(e.target.value))} />
+      </label>
+      <label className="small">
+        Unsure of{" "}
+        <input className={`chip-input ${unsure ? "on" : ""}`} inputMode="numeric" value={unsure} placeholder="0" onChange={(e) => setUnsure(digits(e.target.value))} />
+      </label>
+    </span>
+  );
+}
+
+/** Client-side checks matching the server's, so mistakes show before saving. */
+function countsProblem(questions: string, unsure: string): string | null {
+  if (!countOk(questions) || !countOk(unsure)) return "Use whole numbers.";
+  if (questions !== "" && Number(questions) < 1) return "An exam has at least 1 question.";
+  if (unsure !== "" && questions === "") return "Enter how many questions the exam had too.";
+  if (unsure !== "" && Number(unsure) > Number(questions)) return "You can't be unsure of more questions than the exam had.";
+  return null;
+}
+const countValue = (t: string) => (t === "" ? null : Number(t));
+
+/**
+ * Marking an exam complete: how many questions it had and how many you were unsure of (both known on
+ * the day), and the grade if it's out. Leave the grade empty and it stays pending.
+ */
+export function CompleteExam({
+  courseId, exam, onDone, prompt,
+}: { courseId: string; exam: { id: string; name: string; realExamSize?: number | null }; onDone: () => void; prompt?: string }) {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const complete = async (grade: number | null) => {
+  const [questions, setQuestions] = useState(exam.realExamSize ? String(exam.realExamSize) : "");
+  const [unsure, setUnsure] = useState("");
+  const [grade, setGrade] = useState("");
+  const problem = countsProblem(questions, unsure) ?? (grade !== "" && !gradeOk(grade) ? "A grade is a percentage from 0 to 100." : null);
+  const complete = async () => {
+    if (problem) return;
     try {
-      await api.completeExam(courseId, exam.id, grade);
+      await api.completeExam({ courseId, examId: exam.id, grade: grade === "" ? null : Number(grade) / 100, questions: countValue(questions), unsure: countValue(unsure) });
       setOpen(false);
       onDone();
     } catch (e) {
@@ -138,50 +177,145 @@ export function CompleteExam({ courseId, exam, onDone, prompt }: { courseId: str
       </button>
     );
   return (
-    <div className="card complete-card">
+    <div className="card complete-card" onKeyDown={(e) => e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT" && complete()}>
       <h2>Mark {exam.name} complete</h2>
       <p className="muted small">
         It moves to History and Statistics and takes no more sessions or mock exams. Nothing is deleted, and its questions stay available to later exams
         that cover the same lectures. What TestEd showed going into it is saved for your Estimated effort.
       </p>
+      <div className="complete-fields">
+        <CountFields questions={questions} unsure={unsure} setQuestions={setQuestions} setUnsure={setUnsure} />
+        <label className="small">
+          Grade{" "}
+          <input
+            className={`chip-input ${grade && gradeOk(grade) ? "on" : ""}`}
+            inputMode="decimal"
+            value={grade}
+            placeholder="—"
+            onChange={(e) => setGrade(e.target.value.replace(/[^\d.]/g, "").slice(0, 5))}
+            aria-label="Grade in percent"
+          />{" "}
+          %
+        </label>
+      </div>
+      <p className="muted small">
+        Questions you were unsure of: as best you remember. With your mock exams, they give a predicted grade while the real one is pending. Leave the
+        grade empty if it isn't out yet; you can add it, or change any of these, later.
+      </p>
       <div className="complete-actions">
-        <GradeInput onSave={(g) => complete(g)} saveLabel="Complete with this grade" />
-        <button className="chip small" onClick={() => complete(null)}>
-          Grade pending
+        <button className="chip small on" disabled={!!problem} onClick={complete}>
+          {grade === "" ? "Mark complete, grade pending" : "Mark complete"}
         </button>
         <button className="linkish small" onClick={() => setOpen(false)}>
           Cancel
         </button>
+        {problem && (questions !== "" || unsure !== "" || grade !== "") && <span className="error small">{problem}</span>}
       </div>
       {error && <p className="error small">{error}</p>}
     </div>
   );
 }
 
-/** "Test 3: grade pending · Enter grade", for completed exams whose grade hasn't been released yet. */
-export function PendingGrade({ courseId, exam, onDone }: { courseId: string; exam: { id: string; name: string }; onDone: () => void }) {
-  const [editing, setEditing] = useState(false);
+type Confidence = {
+  unsureRate: number | null;
+  mockUnsureRate: number | null;
+  prediction: { grade: number; sureAccuracy: number | null; unsureAccuracy: number | null } | null;
+};
+
+/** "about 90% predicted from how sure you were (6 of 40 unsure)", or why there's no prediction. */
+function ConfidenceNote({ questions, unsure, confidence }: { questions: number | null; unsure: number | null; confidence: Confidence }) {
+  if (questions == null || unsure == null) return null;
+  const p = confidence.prediction;
+  const acc = (x: number | null) => (x == null ? "—" : pctText(x));
+  if (!p) return <span className="muted">{unsure} of {questions} unsure (no mock answers to predict a grade from)</span>;
+  return (
+    <span
+      title={`Your mock exams before the exam: right ${acc(p.sureAccuracy)} of the time when sure, ${acc(p.unsureAccuracy)} when unsure. Applied to ${questions - unsure} sure and ${unsure} unsure questions.`}
+    >
+      about <strong>{pctText(p.grade)}</strong> predicted from how sure you were <span className="muted">({unsure} of {questions} unsure)</span>
+    </span>
+  );
+}
+
+/** Edit the question counts of a completed exam. */
+function CountsEditor({ courseId, examId, questions, unsure, onDone, onCancel }: { courseId: string; examId: string; questions: number | null; unsure: number | null; onDone: () => void; onCancel: () => void }) {
+  const [q, setQ] = useState(questions == null ? "" : String(questions));
+  const [u, setU] = useState(unsure == null ? "" : String(unsure));
   const [error, setError] = useState<string | null>(null);
+  const problem = countsProblem(q, u);
+  const save = async () => {
+    if (problem) return;
+    try {
+      await api.updateResult({ courseId, examId, questions: countValue(q), unsure: countValue(u) });
+      onDone();
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
+  return (
+    <span className="counts-editor" onKeyDown={(e) => (e.key === "Enter" ? save() : e.key === "Escape" && onCancel())}>
+      <CountFields questions={q} unsure={u} setQuestions={setQ} setUnsure={setU} />
+      <button className="chip small" disabled={!!problem} onClick={save}>
+        Save
+      </button>
+      <button className="linkish small" onClick={onCancel}>
+        Cancel
+      </button>
+      {(problem || error) && <span className="error small">{error ?? problem}</span>}
+    </span>
+  );
+}
+
+type ResultInfo = { grade: number | null; questions: number | null; unsure: number | null; confidence: Confidence };
+
+/** "Test 3: grade pending · about 90% predicted from how sure you were · Enter grade", for completed exams whose grade isn't out yet. */
+export function PendingGrade({ courseId, exam, onDone }: { courseId: string; exam: { id: string; name: string; result: ResultInfo | null }; onDone: () => void }) {
+  const [editing, setEditing] = useState<"grade" | "counts" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const r = exam.result;
   return (
     <div className="banner pending-grade small">
-      <strong>{exam.name}:</strong> grade pending{" "}
-      {editing ? (
+      <strong>{exam.name}:</strong> grade pending
+      {r && r.questions != null && editing !== "counts" && (
+        <>
+          {" · "}
+          <ConfidenceNote questions={r.questions} unsure={r.unsure} confidence={r.confidence} />
+        </>
+      )}
+      {editing === "grade" ? (
         <GradeInput
-          onCancel={() => setEditing(false)}
+          onCancel={() => setEditing(null)}
           onSave={async (grade) => {
             try {
               await api.updateResult({ courseId, examId: exam.id, grade });
-              setEditing(false);
+              setEditing(null);
               onDone();
             } catch (e) {
               setError((e as Error).message);
             }
           }}
         />
+      ) : editing === "counts" ? (
+        <CountsEditor
+          courseId={courseId}
+          examId={exam.id}
+          questions={r?.questions ?? null}
+          unsure={r?.unsure ?? null}
+          onCancel={() => setEditing(null)}
+          onDone={() => {
+            setEditing(null);
+            onDone();
+          }}
+        />
       ) : (
-        <button className="linkish small" onClick={() => setEditing(true)}>
-          · Enter grade
-        </button>
+        <span className="pending-actions">
+          <button className="linkish small" onClick={() => setEditing("grade")}>
+            Enter grade
+          </button>
+          <button className="linkish small" onClick={() => setEditing("counts")}>
+            {r?.questions != null ? "Edit question counts" : "Add question counts"}
+          </button>
+        </span>
       )}
       {error && <span className="error"> {error}</span>}
     </div>
@@ -248,9 +382,9 @@ export function HistoryView() {
                     <th className="num" title="Predicted exam-day recall going in">Recall</th>
                     <th className="num">Last mock</th>
                     <th className="num">Last 5</th>
+                    <th className="num" title="Questions you were unsure of on the real exam, and the share you marked unsure on its mock exams">Unsure</th>
                     <th className="num">Hours</th>
-                    <th className="num" title="Hours per concept, counting time already spent on concepts carried over from earlier exams">h / concept</th>
-                    <th className="num" title="Count this exam in your Estimated effort">In estimates</th>
+                    <th className="num" title="Count this exam in your Estimated effort">Include</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -261,11 +395,11 @@ export function HistoryView() {
               </table>
             </div>
             <p className="muted small">
-              Recall, last mock and last 5 are what TestEd showed going in: at the end of the exam date, or when you marked it complete if that was earlier. Hours include breaks and logged time. Turn off “in
-              estimates” for an exam you mostly prepared for outside TestEd, so it doesn't skew your estimates.
+              Recall, last mock and last 5 are what TestEd showed going in: at the end of the exam date, or when you marked it complete if that was earlier. Hours include breaks and logged time. Untick “Include” for an exam you mostly prepared for outside TestEd, so it doesn't skew your estimates.
             </p>
           </section>
 
+          <MockAccuracy h={h} />
           <HowItWorks h={h} />
         </>
       )}
@@ -278,6 +412,7 @@ const signedPts = (x: number) => `${x >= 0 ? "+" : "−"}${Math.abs(Math.round(x
 
 function HistoryRow({ e, onChange }: { e: HExam; onChange: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [editingCounts, setEditingCounts] = useState(false);
   const save = async (body: { grade?: number | null; include?: boolean }) => {
     await api.updateResult({ courseId: e.courseId, examId: e.examId, ...body });
     setEditing(false);
@@ -306,18 +441,106 @@ function HistoryRow({ e, onChange }: { e: HExam; onChange: () => void }) {
           </button>
         )}
         {e.goal != null && <div className="muted small">goal {pctText(e.goal)}</div>}
+        {e.confidence.prediction && (
+          <div className="muted small" title="Predicted from how many questions you were unsure of, at your mock accuracy when sure and when unsure">
+            ≈{pctText(e.confidence.prediction.grade)} from confidence
+          </div>
+        )}
       </td>
       <td className="num">{pctText(e.predicted.recall)}</td>
       <td className="num">{pctText(e.predicted.mock)}</td>
       <td className="num">{pctText(e.predicted.recent)}</td>
+      <td className="num">
+        {editingCounts ? (
+          <CountsEditor
+            courseId={e.courseId}
+            examId={e.examId}
+            questions={e.questions}
+            unsure={e.unsure}
+            onCancel={() => setEditingCounts(false)}
+            onDone={() => {
+              setEditingCounts(false);
+              onChange();
+            }}
+          />
+        ) : e.questions == null || e.unsure == null ? (
+          <button className="linkish small" onClick={() => setEditingCounts(true)}>
+            Add
+          </button>
+        ) : (
+          <button className="linkish grade-value" title="Change question counts" onClick={() => setEditingCounts(true)}>
+            {e.unsure}/{e.questions}
+          </button>
+        )}
+        {!editingCounts && (
+          <div className="muted small">
+            {e.confidence.unsureRate != null && `${pctText(e.confidence.unsureRate)} · `}
+            {e.confidence.mockUnsureRate != null ? `mocks ${pctText(e.confidence.mockUnsureRate)}` : "no mocks"}
+          </div>
+        )}
+      </td>
       <td className="num" title={`${hoursText(e.hours.app)} in TestEd, ${hoursText(e.hours.breaks)} breaks, ${hoursText(e.hours.logged)} logged`}>
         {hoursText(e.totalHours)}
+        {e.hoursPerConcept != null && (
+          <div className="muted small" title="Study time per concept, counting time already spent on concepts carried over from earlier exams">
+            {Math.round(e.hoursPerConcept * 60)} min/concept
+          </div>
+        )}
       </td>
-      <td className="num">{e.hoursPerConcept == null ? "—" : `${Math.round(e.hoursPerConcept * 60)} min`}</td>
       <td className="num">
         <input type="checkbox" checked={e.include} onChange={(ev) => save({ include: ev.target.checked })} aria-label={`Count ${e.examName} in estimates`} />
       </td>
     </tr>
+  );
+}
+
+/** How well your mock accuracy carried over to real exams, from the question counts you entered. */
+function MockAccuracy({ h }: { h: History }) {
+  const rows = h.mockAccuracy;
+  return (
+    <section className="section">
+      <h2 className="label">Mock accuracy</h2>
+      {!rows.length ? (
+        <p className="muted small">
+          For each graded exam where you entered how many questions it had and how many you were unsure of, this compares the grade your mock accuracy
+          predicted with the grade you got.
+        </p>
+      ) : (
+        <>
+          <table className="progress-table">
+            <thead>
+              <tr>
+                <th>Exam</th>
+                <th className="num" title="Share of questions you were unsure of: real exam vs its mock exams">Unsure: exam vs mocks</th>
+                <th className="num" title="Sure questions at your mock accuracy when sure, unsure ones at your mock accuracy when unsure">Predicted</th>
+                <th className="num">Grade</th>
+                <th className="num">Gap</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={`${r.courseId}/${r.examId}`}>
+                  <td>
+                    {r.examName} <span className="muted small">{r.courseName}</span>
+                  </td>
+                  <td className="num">
+                    {pctText(r.unsureRate)} vs {pctText(r.mockUnsureRate)}
+                  </td>
+                  <td className="num">{pctText(r.predicted)}</td>
+                  <td className="num">{pctText(r.grade)}</td>
+                  <td className={`num ${r.grade - r.predicted >= 0 ? "up" : "down"}`}>{signedPts(r.grade - r.predicted)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="muted small">
+            Unsure on more of the real exam than on mocks: the exam asked things your mocks didn't, so mocks feel easier than the real thing. A gap with a
+            similar unsure rate: your sure answers were less reliable on the real exam than on mocks. This is shown alongside your estimate and isn't
+            used in it; the estimate only learns from real grades.
+          </p>
+        </>
+      )}
+    </section>
   );
 }
 

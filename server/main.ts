@@ -193,10 +193,12 @@ app.put("/api/goals", async (c) => {
 });
 
 // Completed exams: mark one complete (grade now or pending), then enter the grade or include/exclude it.
-const gradeOf = (g: unknown) => (g == null ? null : Number(g));
+const gradeOf = (g: unknown) => (g == null || g === "" ? null : Number(g)); // grades and counts: null = not given
 app.post("/api/results", async (c) => {
   const body = await c.req.json();
-  return c.json(completeExam(db, { courseId: String(body.courseId), examId: String(body.examId), grade: gradeOf(body.grade) }));
+  return c.json(
+    completeExam(db, { courseId: String(body.courseId), examId: String(body.examId), grade: gradeOf(body.grade), questions: gradeOf(body.questions), unsure: gradeOf(body.unsure) }),
+  );
 });
 
 app.patch("/api/results", async (c) => {
@@ -207,6 +209,8 @@ app.patch("/api/results", async (c) => {
       examId: String(body.examId),
       grade: "grade" in body ? gradeOf(body.grade) : undefined,
       include: typeof body.include === "boolean" ? body.include : undefined,
+      questions: "questions" in body ? gradeOf(body.questions) : undefined,
+      unsure: "unsure" in body ? gradeOf(body.unsure) : undefined,
     }),
   );
 });

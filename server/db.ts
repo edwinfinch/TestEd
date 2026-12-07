@@ -126,6 +126,11 @@ const MIGRATIONS: string[] = [
     PRIMARY KEY (course_id, exam_id)
   );
   `,
+  // v0.8: how many questions the real exam had and how many you were unsure of, known before the grade.
+  `
+  ALTER TABLE exam_results ADD COLUMN exam_questions INTEGER;
+  ALTER TABLE exam_results ADD COLUMN exam_unsure INTEGER;
+  `,
 ];
 
 export function openDb(file = DEFAULT_DB_PATH): DB {

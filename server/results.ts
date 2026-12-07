@@ -6,14 +6,17 @@ import type { Card } from "ts-fsrs";
 import type { Course, Exam } from "../shared/schema.ts";
 import { addDays, clock, examDay, startOfDay } from "./clock.ts";
 import { now, type DB } from "./db.ts";
-import { estimate, fitCurve, choosePredictor, calibrate, PREDICTORS, type CurvePoint, type GradedExam, type Model, type Predictor } from "./estimate.ts";
+import {
+  calibrate, choosePredictor, confidencePrediction, estimate, fitCurve, mockUnsureRate, PREDICTORS,
+  type CurvePoint, type GradedExam, type MockConfidence, type Model, type Predictor,
+} from "./estimate.ts";
 import { recallAt, replayInto, type ReplayAttempt } from "./scheduler.ts";
 import {
   goalFor, loadCandidates, loadCourse, loadExam, mixWeighted, mockHistory, overview, progressFor, recentAverage, recentSessions,
   studyTimeByHour, UserError,
 } from "./sessions.ts";
 
-export const SNAPSHOT_VERSION = 1;
+export const SNAPSHOT_VERSION = 2; // 2: mockConfidence
 const H = 3_600_000;
 
 /** What TestEd showed going into an exam, frozen when you mark it complete. */
@@ -29,6 +32,7 @@ export interface Snapshot {
   lastMock: { pct: number; at: string } | null;
   recentAverage: number | null; // first-try average of the last 5 sessions
   timeline: { day: string; hours: number; recall: number | null }[]; // per study day: own hours so far, exam-day recall that evening
+  mockConfidence?: MockConfidence; // your mock answers before the cutoff, by sure / unsure (version 2+)
 }
 
 interface ResultRow {
@@ -41,6 +45,8 @@ interface ResultRow {
   snapshot_json: string;
   snapshot_version: number;
   updated_at: string;
+  exam_questions: number | null;
+  exam_unsure: number | null;
 }
 
 const hourStart = (hour: string) => Date.parse(`${hour}:00:00Z`);
@@ -55,6 +61,22 @@ function hoursBefore(db: DB, courseId: string, examId: string, cutoff: number) {
     out.breaks += h.breakMs / H;
     out.logged += h.loggedMs / H;
   }
+  return out;
+}
+
+/** Your mock answers for an exam handed in before `cutoff`, split by sure / unsure (blank answers left out). */
+export function mockConfidenceBefore(db: DB, courseId: string, examId: string, cutoffIso: string): MockConfidence {
+  const rows = db
+    .prepare(
+      `SELECT a.confidence, COUNT(*) AS total, SUM(a.correct) AS correct
+       FROM attempts a JOIN sessions s ON s.id = a.session_id
+       WHERE s.course_id = ? AND s.exam_id = ? AND s.kind = 'mock' AND s.ended_at IS NOT NULL AND s.ended_at < ?
+         AND a.confidence IN ('sure', 'unsure') AND a.is_retest = 0
+       GROUP BY a.confidence`,
+    )
+    .all(courseId, examId, cutoffIso) as { confidence: "sure" | "unsure"; total: number; correct: number }[];
+  const out: MockConfidence = { sure: { correct: 0, total: 0 }, unsure: { correct: 0, total: 0 } };
+  for (const r of rows) out[r.confidence] = { correct: Number(r.correct ?? 0), total: Number(r.total) };
   return out;
 }
 
@@ -128,6 +150,7 @@ export function buildSnapshot(db: DB, course: Course, exam: Exam, cutoff: Date):
     lastMock: last ? { pct: last.pct, at: last.endedAt } : null,
     recentAverage: avg?.pct ?? null,
     timeline,
+    mockConfidence: mockConfidenceBefore(db, course.id, exam.id, cutoffIso),
   };
 }
 
@@ -135,30 +158,54 @@ const checkGrade = (grade: number) => {
   if (!Number.isFinite(grade) || grade < 0 || grade > 1) throw new UserError("A grade must be between 0% and 100%.");
 };
 
+/** The real exam's question count and how many you were unsure of: whole numbers, unsure ≤ questions. */
+function checkCounts(questions: number | null, unsure: number | null) {
+  if (questions != null && (!Number.isInteger(questions) || questions < 1 || questions > 1000)) throw new UserError("The number of questions must be a whole number from 1 to 1000.");
+  if (unsure != null && (!Number.isInteger(unsure) || unsure < 0)) throw new UserError("The number of unsure questions must be a whole number, 0 or more.");
+  if (unsure != null && questions != null && unsure > questions) throw new UserError("You can't be unsure of more questions than the exam had.");
+  if (unsure != null && questions == null) throw new UserError("Enter how many questions the exam had too.");
+}
+
 /** Mark an exam complete, with its grade or with the grade still pending (null). */
-export function completeExam(db: DB, input: { courseId: string; examId: string; grade?: number | null }) {
+export function completeExam(db: DB, input: { courseId: string; examId: string; grade?: number | null; questions?: number | null; unsure?: number | null }) {
   const course = loadCourse(db, input.courseId);
   const exam = loadExam(course, input.examId);
   if (db.prepare("SELECT 1 FROM exam_results WHERE course_id = ? AND exam_id = ?").get(course.id, exam.id))
     throw new UserError(`${exam.name} is already marked complete.`);
   const grade = input.grade ?? null;
   if (grade != null) checkGrade(grade);
+  const questions = input.questions ?? null;
+  const unsure = input.unsure ?? null;
+  checkCounts(questions, unsure);
   const at = clock();
   const cutoff = new Date(Math.min(at.getTime(), addDays(examDay(exam.date), 1).getTime()));
   const snapshot = buildSnapshot(db, course, exam, cutoff);
   const t = now();
   db.prepare(
-    `INSERT INTO exam_results (course_id, exam_id, completed_at, grade, graded_at, include_in_estimates, snapshot_json, snapshot_version, updated_at)
-     VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`,
-  ).run(course.id, exam.id, t, grade, grade != null ? t : null, JSON.stringify(snapshot), SNAPSHOT_VERSION, t);
+    `INSERT INTO exam_results (course_id, exam_id, completed_at, grade, graded_at, include_in_estimates, snapshot_json, snapshot_version, updated_at, exam_questions, exam_unsure)
+     VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)`,
+  ).run(course.id, exam.id, t, grade, grade != null ? t : null, JSON.stringify(snapshot), SNAPSHOT_VERSION, t, questions, unsure);
   return { ok: true, snapshot };
 }
 
-/** Enter or change the grade of a completed exam, or choose whether it counts toward estimates. */
-export function updateResult(db: DB, input: { courseId: string; examId: string; grade?: number | null; include?: boolean }) {
-  const row = db.prepare("SELECT grade FROM exam_results WHERE course_id = ? AND exam_id = ?").get(input.courseId, input.examId);
+/** Enter or change the grade or question counts of a completed exam, or choose whether it counts toward estimates. */
+export function updateResult(
+  db: DB,
+  input: { courseId: string; examId: string; grade?: number | null; include?: boolean; questions?: number | null; unsure?: number | null },
+) {
+  const row = db.prepare("SELECT exam_questions, exam_unsure FROM exam_results WHERE course_id = ? AND exam_id = ?").get(input.courseId, input.examId) as
+    | { exam_questions: number | null; exam_unsure: number | null }
+    | undefined;
   if (!row) throw new UserError("That exam isn't marked complete.");
   const t = now();
+  if (input.questions !== undefined || input.unsure !== undefined) {
+    const questions = input.questions !== undefined ? input.questions : row.exam_questions;
+    const unsure = input.unsure !== undefined ? input.unsure : row.exam_unsure;
+    checkCounts(questions, unsure);
+    db.prepare("UPDATE exam_results SET exam_questions = ?, exam_unsure = ?, updated_at = ? WHERE course_id = ? AND exam_id = ?").run(
+      questions, unsure, t, input.courseId, input.examId,
+    );
+  }
   if (input.grade !== undefined) {
     if (input.grade != null) checkGrade(input.grade);
     db.prepare("UPDATE exam_results SET grade = ?, graded_at = ?, updated_at = ? WHERE course_id = ? AND exam_id = ?").run(
@@ -173,14 +220,35 @@ export function updateResult(db: DB, input: { courseId: string; examId: string; 
 }
 
 function results(db: DB) {
-  return (db.prepare("SELECT * FROM exam_results ORDER BY completed_at").all() as unknown as ResultRow[]).map((r) => ({
-    courseId: r.course_id,
-    examId: r.exam_id,
-    completedAt: r.completed_at,
-    grade: r.grade == null ? null : Number(r.grade),
-    include: !!r.include_in_estimates,
-    snapshot: JSON.parse(r.snapshot_json) as Snapshot,
-  }));
+  return (db.prepare("SELECT * FROM exam_results ORDER BY completed_at").all() as unknown as ResultRow[]).map((r) => {
+    const snapshot = JSON.parse(r.snapshot_json) as Snapshot;
+    // Snapshots from before v0.8 lack mock confidence: work it out with the same cutoff (handed-in mocks don't change).
+    const mocks = snapshot.mockConfidence ?? mockConfidenceBefore(db, r.course_id, r.exam_id, snapshot.cutoff);
+    const questions = r.exam_questions == null ? null : Number(r.exam_questions);
+    const unsure = r.exam_unsure == null ? null : Number(r.exam_unsure);
+    return {
+      courseId: r.course_id,
+      examId: r.exam_id,
+      completedAt: r.completed_at,
+      grade: r.grade == null ? null : Number(r.grade),
+      include: !!r.include_in_estimates,
+      snapshot,
+      questions,
+      unsure,
+      confidence: {
+        unsureRate: questions != null && unsure != null ? unsure / questions : null,
+        mockUnsureRate: mockUnsureRate(mocks),
+        mockSure: mocks.sure,
+        mockUnsure: mocks.unsure,
+        prediction: confidencePrediction(questions, unsure, mocks),
+      },
+    };
+  });
+}
+
+/** What the home screen and progress page show for a completed exam. */
+function resultSummary(r: ReturnType<typeof results>[number]) {
+  return { completedAt: r.completedAt, grade: r.grade, include: r.include, questions: r.questions, unsure: r.unsure, confidence: r.confidence };
 }
 
 /** The learning-curve points from one snapshot: x = hours per concept (earlier exams' share included), y = exam-day recall. */
@@ -217,10 +285,15 @@ function estimateWithPace(db: DB, model: Model, courseId: string, examId: string
 /** The home screen's data, with each exam's estimate. */
 export function overviewWithEstimates(db: DB, changed: (courseId: string) => string[]) {
   const model = buildModel(db);
+  const done = results(db);
   return overview(db, changed).map((c) => ({
     ...c,
     exams: c.exams.map((e) => ({
       ...e,
+      result: (() => {
+        const r = done.find((x) => x.courseId === c.id && x.examId === e.id);
+        return r ? resultSummary(r) : null;
+      })(),
       estimate: e.result
         ? null
         : estimateWithPace(
@@ -240,7 +313,7 @@ export function progressWithEstimate(db: DB, courseId: string, examId: string) {
   const recent = recentAverage(recentSessions(db, courseId, examId));
   return {
     ...p,
-    result: result && { completedAt: result.completedAt, grade: result.grade, include: result.include },
+    result: result && resultSummary(result),
     estimate: result
       ? null
       : estimateWithPace(
@@ -286,6 +359,9 @@ export function history(db: DB) {
       carriedConcepts: s.carriedConcepts,
       priorHours: s.priorHours,
       hoursPerConcept: s.concepts ? (hours + s.priorHours) / s.concepts : null,
+      questions: r.questions,
+      unsure: r.unsure,
+      confidence: r.confidence,
       curve: r.include ? curvePoints(s) : [],
     };
   });
@@ -300,6 +376,14 @@ export function history(db: DB) {
       curve: model.curve,
       examsInCurve: model.examsInCurve,
     },
+    // Graded exams with a confidence-based prediction: how well your mock accuracy carried over to the real thing.
+    mockAccuracy: exams
+      .filter((e) => e.grade != null && e.confidence.prediction)
+      .map((e) => ({
+        courseId: e.courseId, examId: e.examId, examName: e.examName, courseName: e.courseName,
+        grade: e.grade!, predicted: e.confidence.prediction!.grade, unsureRate: e.confidence.unsureRate, mockUnsureRate: e.confidence.mockUnsureRate,
+      }))
+      .reverse(),
     totals: {
       exams: exams.length,
       hours: exams.reduce((a, e) => a + e.totalHours, 0),

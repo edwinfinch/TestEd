@@ -43,7 +43,9 @@ export function ProgressView({ courseId, examId }: { courseId: string; examId: s
         <div className="banner">
           <strong>Complete</strong>
           {p.result.grade != null ? ` · grade ${pctText(p.result.grade)}` : " · grade pending"}
-          {p.goal != null && ` · goal ${pctText(p.goal)}`}. This page shows where things stand now; what TestEd showed going in is in{" "}
+          {p.goal != null && ` · goal ${pctText(p.goal)}`}
+          {p.result.questions != null && p.result.unsure != null && ` · unsure of ${p.result.unsure} of ${p.result.questions} questions`}
+          {p.result.grade == null && p.result.confidence.prediction && ` · about ${pctText(p.result.confidence.prediction.grade)} predicted from how sure you were`}. This page shows where things stand now; what TestEd showed going in is in{" "}
           <a href="#/history">History and Statistics</a>.
         </div>
       ) : (
